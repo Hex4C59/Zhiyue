@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Store } from './store.js';
+import { libraryDb, libraryDbSync } from './libraryDb.js';
 import { statusError } from './errors.js';
 import { MIME, readBody } from './http.js';
 
@@ -20,31 +20,32 @@ export interface UploadRecord {
   createdAt: string;
 }
 
-interface UploadStore {
-  files: UploadRecord[];
-}
-
 export class UploadService {
-  private readonly store: Store<UploadStore>;
+  private readonly files: UploadRecord[];
+  private readonly root: string;
 
-  constructor(private readonly stateDir: string) {
-    this.store = new Store<UploadStore>(path.join(stateDir, 'uploads.json'), { files: [] });
+  constructor(private readonly stateDir: string, root = path.resolve(stateDir, '../..')) {
+    this.root = fs.realpathSync.native(root);
+    this.files = libraryDbSync<UploadRecord[]>(this.root, 'uploads.read').map(record => ({
+      ...record, path: path.resolve(this.root, record.path),
+    }));
+  }
+
+  private lookup(id: unknown): UploadRecord {
+    const record = this.files.find(file => file.id === id);
+    if (!record || !fs.existsSync(record.path) || path.dirname(record.path) !== path.join(this.stateDir, 'uploads') ||
+        fs.realpathSync.native(record.path) !== record.path) throw statusError('附件不存在，请重新上传。');
+    return record;
   }
 
   validUploads(ids: unknown): UploadRecord[] {
     if (!Array.isArray(ids) || ids.length > 8) throw statusError('每次最多附加8个文件。');
-    return ids.map((id) => {
-      const file = this.store.data.files.find((f) => f.id === id);
-      if (!file || !fs.existsSync(file.path)) throw statusError('附件不存在，请重新上传。');
-      return file;
-    });
+    return ids.map(id => this.lookup(id));
   }
 
   findUpload(id: unknown): UploadRecord {
     if (typeof id !== 'string' || !id) throw statusError('请选择要导入的 PDF。');
-    const file = this.store.data.files.find((f) => f.id === id);
-    if (!file || !fs.existsSync(file.path)) throw statusError('附件不存在，请重新上传。');
-    return file;
+    return this.lookup(id);
   }
 
   async saveFromRequest(req: IncomingMessage): Promise<{ id: string; name: string; mime: string; size: number }> {
@@ -81,8 +82,13 @@ export class UploadService {
     const file = path.join(this.stateDir, 'uploads', id + ext);
     await fsp.writeFile(file, data, { flag: 'wx', mode: 0o600 });
     const record: UploadRecord = { id, name, mime, size: data.length, path: file, createdAt: new Date().toISOString() };
-    this.store.data.files.push(record);
-    this.store.save();
+    try {
+      await libraryDb(this.root, 'uploads.add', { ...record, path: path.relative(this.root, file).split(path.sep).join('/') });
+    } catch (error) {
+      await fsp.unlink(file);
+      throw error;
+    }
+    this.files.push(record);
     return { id, name, mime, size: data.length };
   }
 }

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
-import { PDF_TRANSLATION_CONCURRENCY, PDF_TRANSLATION_MAX_BATCH, type PdfTranslationJob } from '../../shared/pdfTranslation';
+import {
+  activeTranslationJob, PDF_TRANSLATION_CONCURRENCY, PDF_TRANSLATION_MAX_BATCH, type PdfTranslationJob,
+} from '../../shared/pdfTranslation';
 import { titleOf } from '../lib/content';
 import { translatablePaper } from '../lib/workspaceTranslations';
 import { useWorkspace } from '../lib/workspace';
@@ -18,8 +20,14 @@ const candidates = computed(() => state.translationCandidates.map((id) => ({
 })));
 const candidateKey = (candidate: { id: string }): string => candidate.id;
 const jobKey = (job: PdfTranslationJob): string => job.id;
-const batches = computed(() => state.translationSnapshot.batches);
-const singles = w.translationSingles;
+const batches = computed(() => [...state.translationSnapshot.batches].sort((a, b) => {
+  const active = (counts: typeof a.counts) => Number(counts.queued + counts.running > 0);
+  return active(b.counts) - active(a.counts) || b.createdAt.localeCompare(a.createdAt);
+}));
+const singles = computed(() => [...w.translationSingles.value].sort((a, b) => {
+  const live = Number(activeTranslationJob(b)) - Number(activeTranslationJob(a));
+  return live || (activeTranslationJob(a) ? 0 : b.updatedAt.localeCompare(a.updatedAt));
+}));
 const validModel = computed(() => !state.translationModel ||
   w.models.value.some(({ id }) => id === state.translationModel));
 const canSubmit = computed(() => state.translationReady && state.translationSnapshot.engineAvailable &&

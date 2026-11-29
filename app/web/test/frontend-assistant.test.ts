@@ -539,8 +539,11 @@ test('设置面板显示当前思考强度与压缩阈值，修改后提交接�
 
 test('技能列表默认收起，展开后逐项查看，重新扫描会更新数量和提示', async (t) => {
   const page = await fixture(t);
+  page.piSettings.skills.count = 12;
   page.piSettings.skills.items = Array.from({ length: 12 }, (_, index) => ({
-    name: `paper-skill-${index + 1}`, description: `测试技能 ${index + 1} 的完整说明。`,
+    directory: `paper-skill-${index + 1}`, name: `paper-skill-${index + 1}`,
+    description: `测试技能 ${index + 1} 的完整说明。`,
+    enabled: true, bundled: false, conflicted: false, revision: 'a'.repeat(64),
   }));
   click(page.$('#agent-settings'));
   await until(() => page.$('.settings-skills-toggle'));
@@ -579,6 +582,58 @@ test('技能列表默认收起，展开后逐项查看，重新扫描会更新�
   click(diagnostics.querySelector('summary'));
   assert.equal(diagnostics.open, true);
   assert.match(diagnostics.textContent, /缺少 description/);
+});
+
+test('自定义技能可停用、启用和确认卸载，过期操作保留原列表', async (t) => {
+  const page = await fixture(t);
+  const item = {
+    directory: 'custom', name: 'custom', description: '测试自定义技能。',
+    enabled: true, bundled: false, conflicted: false, revision: 'a'.repeat(64),
+  };
+  page.piSettings.skills.items.push(item);
+  page.piSettings.skills.count++;
+  click(page.$('#agent-settings'));
+  await until(() => page.$('.settings-skills-toggle'));
+  const toggle = page.$('.settings-skills-toggle');
+  click(toggle);
+  await flush();
+  const rows = page.$('#settings-skills-panel').querySelectorAll('details');
+  assert.equal(rows[0].querySelector('.settings-skill-actions'), null);
+  const row = rows[1];
+  click(row.querySelector('summary'));
+  const [change, uninstall] = row.querySelectorAll('button');
+  const calls = () => page.calls.filter(({ path }) => path === '/api/agents/pi/skills/manage');
+  item.revision = 'b'.repeat(64);
+  click(change);
+  click(change);
+  await until(() => page.$('.settings-error'));
+  assert.equal(calls().length, 1);
+  assert.match(page.$('.settings-error').textContent, /已变更/);
+  assert.equal(change.textContent.trim(), '停用');
+  item.revision = 'a'.repeat(64);
+  change.focus();
+  click(change);
+  await until(() => change.textContent.trim() === '启用');
+  assert.equal(document.activeElement, change);
+  assert.match(toggle.textContent, /1 个停用/);
+  assert.equal(row.open, true);
+  click(change);
+  await until(() => change.textContent.trim() === '停用');
+  click(uninstall);
+  await until(() => page.$('.confirm-dialog'));
+  const cancel = page.$('.confirm-dialog .subtle');
+  assert.equal(document.activeElement, cancel);
+  click(cancel);
+  await until(() => !page.$('.confirm-dialog'));
+  assert.equal(document.activeElement, uninstall);
+  assert.equal(calls().length, 3);
+  click(uninstall);
+  await until(() => page.$('[data-confirm-accept]'));
+  click(page.$('[data-confirm-accept]'));
+  await until(() => document.activeElement === toggle);
+  assert.equal(calls().length, 4);
+  assert.match(page.$('.settings-skill-trash').textContent, /\.zhiyue\/trash\/skills\/test\/custom/);
+  assert.equal(row.isConnected, false);
 });
 
 test('输入框唤起斜杠命令菜单，键盘与点击都能插入命令', async (t) => {

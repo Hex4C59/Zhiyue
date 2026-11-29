@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { formatSkillsPrompt, readSkillText, scanSkills, skillsDirectory } from '../src/lib/skills.js';
+import { formatSkillsPrompt, readSkillText, scanSkills, SkillRegistry, skillsDirectory } from '../src/lib/skills.js';
 
 function repoRoot(): string {
   let directory = path.dirname(fileURLToPath(import.meta.url));
@@ -84,6 +84,31 @@ test('read_skill 只读取技能目录内的 Markdown/文本，拒绝穿越与�
   assert.throws(() => readSkillText(root, 'paper-reading', 'run.sh'), /只允许读取/);
   assert.throws(() => readSkillText(root, 'missing'), /不存在或未加载/);
   assert.throws(() => readSkillText(root, '../paper-reading'), /名称无效/);
+});
+
+test('注册表区分停用、随包和重名技能，并复核已移走的命令', (t) => {
+  const root = fixture(t);
+  writeSkill(root, 'custom', simple('custom-name', '自定义。'));
+  writeSkill(root, 'paper-reading', simple('another-name', '随包保护按目录识别。'));
+  writeSkill(root, 'duplicate', simple('custom-name', '重名。'));
+  const disabled = path.join(root, '.zhiyue', 'skills-disabled');
+  fs.mkdirSync(disabled);
+  fs.renameSync(path.join(skillsDirectory(root), 'duplicate'), path.join(disabled, 'duplicate'));
+  const registry = new SkillRegistry(root);
+  assert.equal(registry.reload(), true);
+  const { count, items, diagnostics } = registry.settings();
+  assert.equal(count, 2);
+  assert.equal(items.find(({ directory }) => directory === 'paper-reading')?.bundled, true);
+  assert.deepEqual(items.filter(({ name }) => name === 'custom-name').map(({ enabled, conflicted }) =>
+    [enabled, conflicted]), [[true, true], [false, true]]);
+  assert.match(diagnostics.join('\n'), /同名技能重复/);
+  fs.renameSync(path.join(skillsDirectory(root), 'custom'), path.join(disabled, 'custom'));
+  assert.throws(() => registry.expand('custom-name'), /未加载/);
+  const restarted = new SkillRegistry(root);
+  assert.equal(restarted.reload(), true);
+  assert.equal(restarted.settings().count, 1);
+  assert.equal(restarted.settings().items.find(({ directory }) => directory === 'custom')?.enabled, false);
+  assert.throws(() => restarted.read('custom-name'), /未加载/);
 });
 
 test('read_skill 拒绝过大的技能文件', (t) => {

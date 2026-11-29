@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { ChatService, dynamicTools } from './chat.js';
+import type { SkillManagementRequest, SkillMoveResult } from '../../shared/skills.js';
+import { runCli, resolvePython } from './python.js';
 import { statusError } from './errors.js';
 import type { ChatEvent, ChatModel, ChatServiceOptions, ChatStatusSnapshot } from './chat.js';
 import { PiClient } from './pi.js';
@@ -28,6 +30,7 @@ export interface AssistantSnapshot {
 
 export class AssistantService extends ChatService {
   readonly pi: PiClient;
+  private skillQueue: Promise<void> = Promise.resolve();
 
   constructor(options: AssistantServiceOptions) {
     const client = options.piClient ?? new PiClient({ root: options.root, stateDir: options.stateDir });
@@ -97,15 +100,47 @@ export class AssistantService extends ChatService {
     return this.pi.setCompaction(values);
   }
 
-  async reloadSkills(): Promise<PiSettingsInfo> {
-    await this.connect();
-    this.pi.refreshSkills();
-    return this.pi.settingsInfo();
+  private queueSkillOperation<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.skillQueue.then(operation);
+    this.skillQueue = result.then(() => {}, () => {});
+    return result;
   }
 
-  async reloadConfiguration(): Promise<AssistantSnapshot & ChatStatusSnapshot> {
-    await this.pi.reloadConfiguration();
-    return this.connect();
+  reloadSkills(): Promise<PiSettingsInfo> {
+    return this.queueSkillOperation(async () => {
+      await this.connect();
+      this.pi.refreshSkills();
+      return this.pi.settingsInfo();
+    });
+  }
+
+  manageSkill({ action, directory, revision }: SkillManagementRequest): Promise<{
+    settings: PiSettingsInfo; trashPath?: string;
+  }> {
+    return this.queueSkillOperation(async () => {
+      await this.connect();
+      if (!this.pi.skills.reload()) throw statusError('无法扫描技能目录，请刷新后核对。', 409);
+      const item = this.pi.skills.settings().items.find((skill) => skill.directory === directory);
+      if (!item) throw statusError('技能已移走或不存在，请刷新后核对。', 404);
+      if (item.bundled) throw statusError('随包技能不能停用或卸载。', 409);
+      if (item.conflicted) throw statusError('技能存在重名，请解决冲突后重新扫描。', 409);
+      if (item.revision !== revision || (action !== 'uninstall' && item.enabled !== (action === 'disable'))) {
+        throw statusError('技能说明或状态已变更，请刷新后核对。', 409);
+      }
+      const result = await runCli<SkillMoveResult>({
+        root: this.root, python: resolvePython(),
+        args: ['manage-skill', `--action=${action}`, `--directory=${directory}`, `--revision=${revision}`],
+      });
+      this.pi.refreshSkills();
+      return { settings: await this.pi.settingsInfo(), ...(action === 'uninstall' ? { trashPath: result.path } : {}) };
+    });
+  }
+
+  reloadConfiguration(): Promise<AssistantSnapshot & ChatStatusSnapshot> {
+    return this.queueSkillOperation(async () => {
+      await this.pi.reloadConfiguration();
+      return this.connect();
+    });
   }
 
   /** `/compact`：把压缩请求交给已载入的 Pi 会话；未开始的会话先报错。 */

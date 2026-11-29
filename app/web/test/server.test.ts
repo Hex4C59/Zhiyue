@@ -1,3 +1,4 @@
+import { seed } from './helpers/sqliteFixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -209,11 +210,11 @@ test('本地HTTP服务提供目录、PDF范围读取和上传，拒绝跨站与�
   await fs.mkdir(path.join(root, '.zhiyue/catalog'), { recursive: true });
   await fs.mkdir(path.join(root, 'papers'));
   await fs.writeFile(path.join(root, 'papers', '论文.pdf'), '%PDF-1.4\nexample-bytes');
-  await fs.writeFile(path.join(root, '.zhiyue/catalog', '文献索引.json'), JSON.stringify({
+  seed(root, 'catalog', {
     records: [{
       literature_id: 'L001', title: '测试论文', authors: ['作者'], year: 2001, file: 'papers/论文.pdf', versions: [],
     }],
-  }));
+  });
   // 分类改名由归档工具完成；测试只验证 HTTP 路由和参数传递。
   const categoryCli = async (args: string[]): Promise<{
     category: string; subcategory: string; trashed?: string;
@@ -391,12 +392,12 @@ test('本地HTTP服务提供目录、PDF范围读取和上传，拒绝跨站与�
   assert.equal(response.status, 400);
   assert.match((await readJson<ErrorResponse>(response)).error, /100/);
   const pdfHash = createHash('sha256').update(pdfBody).digest('hex');
-  await fs.writeFile(path.join(root, '.zhiyue/catalog', '文献索引.json'), JSON.stringify({
+  seed(root, 'catalog', {
     records: [{
       literature_id: 'L001', title: '测试论文', authors: ['作者'], year: 2001, file: 'papers/论文.pdf', versions: [],
       sha256: pdfHash, file_exists: true,
     }],
-  }));
+  });
   response = await fetch(base + '/api/uploads', {
     method: 'POST', headers: { 'X-Filename': 'import-copy.pdf', 'Content-Type': 'application/pdf' }, body: pdfBody,
   });
@@ -422,9 +423,9 @@ test('拖动移动文献的路由校验参数并委托 move-paper', async (t) =>
   await fs.mkdir(path.join(root, 'papers/09_目标'), { recursive: true });
   await fs.writeFile(path.join(root, 'papers/08_SER/paper.pdf'), '%PDF-1.4\nmove-me');
   await fs.mkdir(path.join(root, '.zhiyue/catalog'), { recursive: true });
-  await fs.writeFile(path.join(root, '.zhiyue/catalog/文献索引.json'), JSON.stringify({
+  seed(root, 'catalog', {
     records: [{ literature_id: 'L001', title: '待移动', authors: [], file: 'papers/08_SER/paper.pdf', versions: [] }],
-  }));
+  });
   const calls: string[][] = [];
   const categoryCli = async (args: string[]): Promise<unknown> => {
     if (args[0] !== 'move-paper') throw new Error('unexpected category command');
@@ -464,12 +465,12 @@ test('归类提案路由透传确认与取消，并校验动作和编号', async
   await fs.writeFile(path.join(root, 'papers/01_综述/paper.pdf'), '%PDF-1.4\nclassify-me');
   await fs.writeFile(path.join(root, 'papers/01_综述/second.pdf'), '%PDF-1.4\nclassify-me-too');
   await fs.mkdir(path.join(root, '.zhiyue/catalog'), { recursive: true });
-  await fs.writeFile(path.join(root, '.zhiyue/catalog/文献索引.json'), JSON.stringify({
+  seed(root, 'catalog', {
     records: [
       { literature_id: 'L001', title: '待归类', authors: [], file: 'papers/01_综述/paper.pdf', versions: [] },
       { literature_id: 'L002', title: '待归类续', authors: [], file: 'papers/01_综述/second.pdf', versions: [] },
     ],
-  }));
+  });
   // 在真实后台队列中阻塞批量工作器，确认 HTTP 不等待文件移动完成。
   const calls: string[][] = [];
   let release!: () => void;

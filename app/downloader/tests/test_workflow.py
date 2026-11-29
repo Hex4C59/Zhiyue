@@ -95,7 +95,7 @@ class WorkflowTests(unittest.TestCase):
  def test_missing_finished_file_is_not_silently_skipped(self):
   d,x=self.batch();x['entries'][0].update(status='archived',file='papers/missing.pdf',sha256='abc');batches.write(self.root,d,x);out=workflow.download(self.root,'sample');self.assertEqual(out['entries'][0]['status'],'needs_review')
  def test_dry_run_does_not_write_state(self):
-  d,x=self.batch();before=(d/'下载状态.json').read_bytes();workflow.download(self.root,'sample',dry_run=True);self.assertEqual((d/'下载状态.json').read_bytes(),before)
+  _,before=self.batch();workflow.download(self.root,'sample',dry_run=True);self.assertEqual(batches.read(self.root,'sample')[1],before)
  def test_existing_uppercase_hash_is_equivalent(self):
   p=fixture_pdf(self.root/'papers/topic/old.pdf');digest=sha256(p);source={'文献编号':'L001','题名':TITLE,'DOI':DOI,'作者':['Alice Example'],'年份':2026,'文件名':p.name,'SHA-256':digest.upper()};save(p.with_suffix('.来源.json'),source);text=(self.root/'README.md').read_text('utf-8')+'| L001 | 2026 | Example | [Paper](papers/topic/old.pdf) | 待标记 | |\n';(self.root/'README.md').write_text(text,'utf-8');c=library.build(self.root);self.assertFalse(any(i['kind']=='hash_mismatch' for i in c['issues']))
  def test_archive_hash_reads_follow_changed_primary_files(self):

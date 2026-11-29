@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { HistorySnapshot, TranslationHistory } from './translationHistory.js';
 import {
   activeTranslationJob, PDF_TRANSLATION_CONCURRENCY, translationBatchStatus,
   type PdfTranslationBatch, type PdfTranslationBatchRequest, type PdfTranslationCounts,
@@ -13,7 +14,7 @@ export interface TranslationQueueEntry {
   skipAnyCached: boolean;
 }
 
-interface BatchRecord {
+export interface BatchRecord {
   batch: Omit<PdfTranslationBatch, 'counts' | 'status'>;
   signature: string;
   cancelRequested: boolean;
@@ -37,11 +38,30 @@ export class PdfTranslationQueue {
   private version = 0;
   get revision(): number { return this.version; }
   private closed = false;
+  private admissions = Promise.resolve();
 
   constructor(
     private readonly run: (entry: TranslationQueueEntry, signal: AbortSignal) => Promise<void>,
     private readonly emit: (event: PdfTranslationServiceEvent) => void,
+    private readonly history?: TranslationHistory,
   ) {}
+
+  private admit<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.admissions.then(() => { this.ensureOpen(); return operation(); });
+    this.admissions = result.then(() => {}, () => {});
+    return result;
+  }
+
+  restore({ jobs, batches }: HistorySnapshot): void {
+    for (const record of batches) {
+      this.batches.set(record.batch.id, record);
+      this.requests.set(record.batch.requestId, record.batch.id);
+    }
+    for (const job of jobs) {
+      this.entries.set(job.id, { job, fingerprint: '', regenerate: false, skipAnyCached: false });
+      if (job.reason !== '已在翻译队列中') this.lastByPaper.set(job.paperId, job.id);
+    }
+  }
 
   private positions(): Map<string, number> {
     return new Map(this.pending.filter(({ job }) => job.status === 'queued')
@@ -57,6 +77,7 @@ export class PdfTranslationQueue {
 
   update(entry: TranslationQueueEntry, patch: Partial<PdfTranslationJob>): void {
     Object.assign(entry.job, patch, { updatedAt: new Date().toISOString() });
+    if (patch.status || patch.key) this.history?.changed(entry.job);
     this.emit({ type: 'pdfTranslation', revision: ++this.version, job: this.copy(entry.job) });
   }
 
@@ -94,26 +115,32 @@ export class PdfTranslationQueue {
         ...(occupied ? { reason: '已在翻译队列中' } : {}),
       },
     };
-    this.entries.set(entry.job.id, entry);
-    if (!occupied) {
-      this.lastByPaper.set(paperId, entry.job.id);
-      this.pending.push(entry);
-    }
     return entry;
   }
 
-  single(paperId: string, model: string, fingerprint: string, regenerate: boolean, key: string): PdfTranslationJob {
-    this.ensureOpen();
-    const existing = this.unfinished(paperId);
-    if (existing) {
-      this.assertSame(existing, model, fingerprint, regenerate);
-      return this.copy(existing.job);
+  private register(entry: TranslationQueueEntry): void {
+    this.entries.set(entry.job.id, entry);
+    if (entry.job.status === 'queued') {
+      this.lastByPaper.set(entry.job.paperId, entry.job.id);
+      this.pending.push(entry);
     }
-    const entry = this.create(paperId, model, fingerprint, regenerate, undefined, key);
-    const job = this.copy(entry.job);
-    this.emit({ type: 'pdfTranslation', revision: ++this.version, job });
-    this.schedule();
-    return job;
+  }
+
+  single(paperId: string, model: string, fingerprint: string, regenerate: boolean, key: string): Promise<PdfTranslationJob> {
+    return this.admit(async () => {
+      const existing = this.unfinished(paperId);
+      if (existing) {
+        this.assertSame(existing, model, fingerprint, regenerate);
+        return this.copy(existing.job);
+      }
+      const entry = this.create(paperId, model, fingerprint, regenerate, undefined, key);
+      await this.history?.admit([entry.job]);
+      this.register(entry);
+      const job = this.copy(entry.job);
+      this.emit({ type: 'pdfTranslation', revision: ++this.version, job });
+      this.schedule();
+      return job;
+    });
   }
 
   private signature(request: PdfTranslationBatchRequest): string {
@@ -130,8 +157,11 @@ export class PdfTranslationQueue {
     return this.describe(record);
   }
 
-  batch(request: PdfTranslationBatchRequest, fingerprint: string): PdfTranslationBatch {
-    this.ensureOpen();
+  batch(request: PdfTranslationBatchRequest, fingerprint: string): Promise<PdfTranslationBatch> {
+    return this.admit(() => this.createBatch(request, fingerprint));
+  }
+
+  private async createBatch(request: PdfTranslationBatchRequest, fingerprint: string): Promise<PdfTranslationBatch> {
     const replayed = this.replay(request);
     if (replayed) return replayed;
     const id = randomUUID();
@@ -142,13 +172,14 @@ export class PdfTranslationQueue {
         regenerate: request.regenerate === true, createdAt: new Date().toISOString(),
       },
     };
+    const staged = request.paperIds.map((paperId) => this.create(
+      paperId, request.model, fingerprint, record.batch.regenerate, id, null, !!this.unfinished(paperId),
+    ));
+    record.batch.jobIds = staged.map(({ job }) => job.id);
+    await this.history?.admit(staged.map(({ job }) => job), record);
     this.batches.set(id, record);
     this.requests.set(request.requestId, id);
-    for (const paperId of request.paperIds) {
-      const occupied = !!this.unfinished(paperId);
-      const entry = this.create(paperId, request.model, fingerprint, record.batch.regenerate, id, null, occupied);
-      record.batch.jobIds.push(entry.job.id);
-    }
+    for (const entry of staged) this.register(entry);
     const positions = this.positions();
     const batch = this.describe(record);
     const jobs = batch.jobIds.map((id) => this.copy(this.entries.get(id)!.job, positions));
@@ -211,6 +242,7 @@ export class PdfTranslationQueue {
     if (entries.some(({ job }) => activeTranslationJob(job))) {
       if (!record.cancelRequested) {
         record.cancelRequested = true;
+        this.history?.cancelled(id);
         this.emit({ type: 'pdfTranslationQueue', revision: ++this.version, cancelledBatchId: id });
       }
       for (const entry of entries) this.cancelEntry(entry);
@@ -250,9 +282,11 @@ export class PdfTranslationQueue {
 
   async close(): Promise<void> {
     this.closed = true;
+    await this.admissions;
     for (const entry of this.pending) if (entry.job.status === 'queued') this.cancelEntry(entry);
     const active = [...this.active.values()];
     for (const { entry } of active) this.cancelEntry(entry);
     await Promise.all(active.map(({ done }) => done));
+    await this.history?.flush();
   }
 }

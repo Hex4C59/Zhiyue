@@ -34,7 +34,7 @@ def archive(root,batch,item=None,category=None):
   destdir=require_category(root,category);saved=[]
   if override is not None and state.get('category')!=rel(root,destdir):
    # 明确指定现有分类时同步台账，后续续跑不再回到旧目录。
-   state['category']=rel(root,destdir);batches.write(root,d,state)
+   state['category']=rel(root,destdir);batches.write(root,d,state,locked=True)
   digests=library.ArchiveDigests(root)
   catalog=library.build(root,hash_files=False,write=False);records=catalog['records']
   for e in selected(state,item):
@@ -43,7 +43,7 @@ def archive(root,batch,item=None,category=None):
     receipt=load(journal,{})
     if isinstance(receipt,dict) and receipt.get('state')=='prepared':
      # 台账已确认归档时，先重建可能滞后的批次视图，再把事务标为提交。
-     batches.write(root,d,state)
+     batches.write(root,d,state,locked=True)
      receipt['state']='committed';save(journal,receipt)
     continue
    if e['status']!='verified':continue
@@ -68,7 +68,7 @@ def archive(root,batch,item=None,category=None):
     if not existing_source or not existing_source.is_file():raise ValueError('库内已有相同字节但缺少来源记录，请先修复来源记录，未覆盖文件。')
     if not existing.get('indexed_in_readme'):append_index(root,existing)
     for k in ['literature_id','file','source_record','sha256','pages','version','format']:e[k]=existing.get(k)
-    e['status']='archived';e['events'].append({'at':now(),'event':'existing_bytes_reused'});batches.write(root,d,state)
+    e['status']='archived';e['events'].append({'at':now(),'event':'existing_bytes_reused'});batches.write(root,d,state,locked=True)
     prior=load(journal,{})
     if isinstance(prior,dict) and prior.get('state')=='prepared':
      if isinstance(prior.get('record'),dict):prior['record'].update(file=existing['file'],source_record=existing['source_record'],sha256=actual);prior['reused_existing']=True
@@ -121,12 +121,12 @@ def archive(root,batch,item=None,category=None):
     metadata['出版信息待查原因']=e['publication_note']
    if not source.exists():save(source,metadata)
    append_index(root,record,new_id=not bool(existing))
-   e.update(literature_id=lid,file=record['file'],source_record=record['source_record'],status='archived');e['events'].append({'at':now(),'event':'archived','literature_id':lid,'new_version_of_existing':bool(existing)});batches.write(root,d,state)
+   e.update(literature_id=lid,file=record['file'],source_record=record['source_record'],status='archived');e['events'].append({'at':now(),'event':'archived','literature_id':lid,'new_version_of_existing':bool(existing)});batches.write(root,d,state,locked=True)
    # 台账写完后才提交；派生索引在循环结束后重建。
    receipt['state']='committed';save(journal,receipt)
    if existing:existing.setdefault('versions',[]).append(record)
    else:records.append(record)
    saved.append(lid)
-  catalog=library.build(root,archive_digests=digests)
+  catalog=library.build(root,archive_digests=digests,locked=True)
   digests.publish(catalog['records'])
  return {'archived_items':saved,'catalog_records':catalog['record_count']}

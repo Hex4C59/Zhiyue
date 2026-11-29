@@ -1,5 +1,8 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
+import type { ManagedSkill, SkillSettings } from '../../shared/skills.js';
+import { appPaths } from './appPaths.js';
 import { statusError } from './errors.js';
 
 export interface SkillInfo {
@@ -7,6 +10,8 @@ export interface SkillInfo {
   description: string;
   filePath: string;
   baseDir: string;
+  directory: string;
+  revision: string;
   /** 为 true 时只出现在 /skill:名称 命令中，不进入系统提示的能力清单。 */
   disableModelInvocation: boolean;
 }
@@ -69,30 +74,31 @@ function inside(base: string, target: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-/** 扫描文献库内的指令型技能；只接受普通目录中的 SKILL.md，忽略符号链接。 */
-export function scanSkills(root: string): SkillScan {
-  const directory = skillsDirectory(root);
+function scanDirectory(directory: string): SkillScan {
   const result: SkillScan = { skills: [], diagnostics: [] };
-  if (!existsSync(directory)) return result;
   let entries;
   try {
+    if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) {
+      throw new Error('不是普通目录');
+    }
     entries = readdirSync(directory, { withFileTypes: true });
   } catch (error) {
-    result.diagnostics.push(`无法读取技能目录：${(error as Error).message}`);
-    return result;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result;
+    throw error;
   }
-  const seen = new Set<string>();
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
     const baseDir = path.join(directory, entry.name);
     const filePath = path.join(baseDir, SKILL_FILE);
     try {
-      if (!lstatSync(filePath).isFile() || lstatSync(filePath).isSymbolicLink()) continue;
-      if (statSync(filePath).size > MAX_SKILL_FILE) {
+      const info = lstatSync(filePath);
+      if (!info.isFile() || realpathSync(filePath) !== filePath) continue;
+      if (info.size > MAX_SKILL_FILE) {
         result.diagnostics.push(`${entry.name}：${SKILL_FILE} 超过 ${MAX_SKILL_FILE / 1024} KB`);
         continue;
       }
-      const frontmatter = parseFrontmatter(readFileSync(filePath, 'utf8'));
+      const source = readFileSync(filePath);
+      const frontmatter = parseFrontmatter(source.toString('utf8'));
       if (!frontmatter) {
         result.diagnostics.push(`${entry.name}：缺少 frontmatter`);
         continue;
@@ -112,18 +118,39 @@ export function scanSkills(root: string): SkillScan {
         result.diagnostics.push(`${name}：description 超过 ${MAX_DESCRIPTION} 字符`);
         continue;
       }
-      if (seen.has(name)) {
-        result.diagnostics.push(`${name}：同名技能重复，保留先发现的一个`);
-        continue;
-      }
-      seen.add(name);
-      result.skills.push({ name, description, filePath, baseDir, disableModelInvocation });
+      result.skills.push({
+        name, description, filePath, baseDir, disableModelInvocation, directory: entry.name,
+        revision: createHash('sha256').update(source).digest('hex'),
+      });
     } catch (error) {
       result.diagnostics.push(`${entry.name}：${(error as Error).message}`);
     }
   }
   result.skills.sort((a, b) => a.name.localeCompare(b.name));
   return result;
+}
+
+function activeSkills(scan: SkillScan): SkillScan {
+  const seen = new Set<string>();
+  const diagnostics = [...scan.diagnostics];
+  const skills = scan.skills.filter(({ name }) => {
+    if (seen.has(name)) {
+      diagnostics.push(`${name}：同名技能重复，保留先发现的一个`);
+      return false;
+    }
+    seen.add(name);
+    return true;
+  });
+  return { skills, diagnostics };
+}
+
+/** 扫描启用区。停用目录只在管理列表中使用。 */
+export function scanSkills(root: string): SkillScan {
+  try {
+    return activeSkills(scanDirectory(skillsDirectory(realpathSync(root))));
+  } catch (error) {
+    return { skills: [], diagnostics: [`无法读取技能目录：${(error as Error).message}`] };
+  }
 }
 
 function escapeXml(value: string): string {
@@ -156,6 +183,10 @@ export function formatSkillsPrompt(skills: SkillInfo[]): string {
 
 /** 读取技能说明或技能目录内的文本附件；拒绝路径穿越、符号链接和非文本文件。 */
 export function readSkillText(root: string, name: unknown, file: unknown = SKILL_FILE): { name: string; file: string; text: string } {
+  return readSkillFile(root, name, file);
+}
+
+function readSkillFile(root: string, name: unknown, file: unknown, expected?: SkillInfo) {
   if (typeof name !== 'string' || !NAME_PATTERN.test(name)) throw statusError('技能名称无效。', 400);
   if (typeof file !== 'string' || !file.trim()) throw statusError('技能文件路径无效。', 400);
   const relative = file.trim().replace(/\\/g, '/');
@@ -165,7 +196,7 @@ export function readSkillText(root: string, name: unknown, file: unknown = SKILL
     throw statusError('技能文件路径无效。', 400);
   }
   const skill = scanSkills(root).skills.find((item) => item.name === name);
-  if (!skill) throw statusError('技能不存在或未加载。', 404);
+  if (!skill || (expected && skill.filePath !== expected.filePath)) throw statusError('技能不存在或未加载。', 404);
   const candidate = path.resolve(skill.baseDir, ...relative.split('/'));
   let resolved: string;
   try {
@@ -197,7 +228,11 @@ function stripFrontmatter(source: string): string {
 export class SkillRegistry implements SkillRuntime {
   readonly root: string;
   private cached: SkillInfo[] = [];
+  private managed: ManagedSkill[] = [];
   private problems: string[] = [];
+  private promptRevision = 0;
+
+  get generation(): number { return this.promptRevision; }
 
   constructor(root: string) {
     this.root = root;
@@ -212,25 +247,63 @@ export class SkillRegistry implements SkillRuntime {
     return this.problems;
   }
 
-  reload(): void {
+  settings(): SkillSettings {
+    return { count: this.cached.length, items: this.managed, diagnostics: this.problems };
+  }
+
+  reload(): boolean {
     try {
-      const scan = scanSkills(this.root);
+      const root = realpathSync(this.root);
+      const active = scanDirectory(skillsDirectory(root));
+      const disabled = scanDirectory(path.join(root, '.zhiyue', 'skills-disabled'));
+      const templates = readdirSync(path.join(appPaths().templatesDir, 'skills'), { withFileTypes: true });
+      const bundled = new Set(templates.filter((entry) => entry.isDirectory()).map((entry) => entry.name.toLowerCase()));
+      const all = [
+        ...active.skills.map((skill) => ({ skill, enabled: true })),
+        ...disabled.skills.map((skill) => ({ skill, enabled: false })),
+      ].sort((a, b) => a.skill.name.localeCompare(b.skill.name) || a.skill.directory.localeCompare(b.skill.directory));
+      const byName = new Map<string, number>();
+      const byDirectory = new Map<string, number>();
+      for (const { skill } of all) {
+        byName.set(skill.name, (byName.get(skill.name) ?? 0) + 1);
+        const directory = skill.directory.toLowerCase();
+        byDirectory.set(directory, (byDirectory.get(directory) ?? 0) + 1);
+      }
+      const scan = activeSkills(active);
+      const priorPrompt = formatSkillsPrompt(this.cached);
       this.cached = scan.skills;
-      this.problems = scan.diagnostics;
+      if (formatSkillsPrompt(this.cached) !== priorPrompt) this.promptRevision++;
+      this.managed = all.map(({ skill: { name, description, directory, revision }, enabled }) => ({
+        name, description, directory, revision, enabled, bundled: bundled.has(directory.toLowerCase()),
+        conflicted: (byName.get(name) ?? 0) > 1 || (byDirectory.get(directory.toLowerCase()) ?? 0) > 1,
+      }));
+      this.problems = [...scan.diagnostics, ...disabled.diagnostics];
+      for (const [name, count] of byName) {
+        if (count > 1) this.problems.push(`${name}：同名技能重复，解决冲突后才可管理`);
+      }
+      for (const [directory, count] of byDirectory) {
+        if (count > 1) this.problems.push(`${directory}：技能目录重名，解决冲突后才可管理`);
+      }
+      return true;
     } catch (error) {
       this.problems = [`技能扫描失败：${(error as Error).message}`];
+      return false;
     }
   }
 
-  read(name: unknown, file?: unknown): { name: string; file: string; text: string } {
-    return readSkillText(this.root, name, file);
+  read(name: unknown, file: unknown = SKILL_FILE): { name: string; file: string; text: string } {
+    const expected = this.cached.find((skill) => skill.name === name);
+    if (typeof name === 'string' && NAME_PATTERN.test(name) && !expected) {
+      throw statusError('技能不存在或未加载。', 404);
+    }
+    return readSkillFile(this.root, name, file, expected);
   }
 
-  /** 展开为与 SDK `_expandSkillCommand` 一致的技能命令块。 */
+  /** 展开前复核启用区，避免使用已移走的技能或其同名替代项。 */
   expand(name: string, args = ''): string {
     const skill = this.cached.find((item) => item.name === name);
     if (!skill) throw statusError('技能不存在或未加载。', 404);
-    const body = stripFrontmatter(readFileSync(skill.filePath, 'utf8')).trim();
+    const body = stripFrontmatter(readSkillFile(this.root, name, SKILL_FILE, skill).text).trim();
     const block = `<skill name="${skill.name}" location="${skill.filePath}">\n`
       + `References are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
     return args ? `${block}\n\n${args}` : block;

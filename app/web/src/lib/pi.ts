@@ -8,7 +8,7 @@ import type { TranslationModel } from './pdfTranslationWorker.js';
 import { statusError } from './errors.js';
 import { redact } from './store.js';
 import { SkillRegistry, formatSkillsPrompt } from './skills.js';
-import type { SkillRuntime } from './skills.js';
+import type { SkillSettings } from '../../shared/skills.js';
 import type {
   AccountResult, AssistantClient, ChatModel, ModelListResult, ThreadResult, TurnResult,
 } from './chat.js';
@@ -81,11 +81,7 @@ export interface PiSettingsInfo {
     perModel: Record<string, ThinkingLevel>;
   };
   compaction: CompactionSettings;
-  skills: {
-    count: number;
-    items: Array<{ name: string; description: string }>;
-    diagnostics: string[];
-  };
+  skills: SkillSettings;
 }
 
 interface SettingsManager {
@@ -168,6 +164,8 @@ export interface PiSession {
   setModel(model: PiModel, options?: { persist?: boolean }): Promise<void>;
   setThinkingLevel(level: ThinkingLevel, options?: { persist?: boolean }): void;
   getAvailableThinkingLevels(): ThinkingLevel[];
+  getActiveToolNames(): string[];
+  setActiveToolsByName(toolNames: string[]): void;
   prompt(text: string, options?: { images?: Array<Record<string, string>>; expandPromptTemplates?: boolean }): Promise<void>;
   abort(): Promise<void>;
   dispose(): void;
@@ -305,7 +303,8 @@ export class PiClient extends EventEmitter implements AssistantClient {
   sequence: number;
   instructions?: string;
   toolDefinitions?: unknown;
-  skills: SkillRuntime;
+  readonly skills: SkillRegistry;
+  private readonly skillPromptGeneration = new WeakMap<PiSession, number>();
   private starting?: Promise<void>;
   private readonly idleSessionLimit: number;
   private readonly pins = new Map<string, number>();
@@ -550,11 +549,7 @@ export class PiClient extends EventEmitter implements AssistantClient {
         enabled: compaction.enabled, reserveTokens: compaction.reserveTokens,
         keepRecentTokens: compaction.keepRecentTokens,
       },
-      skills: {
-        count: this.skills.list().length,
-        items: this.skills.list().map((skill) => ({ name: skill.name, description: skill.description })),
-        diagnostics: this.skills.diagnostics(),
-      },
+      skills: this.skills.settings(),
     };
   }
 
@@ -804,6 +799,7 @@ export class PiClient extends EventEmitter implements AssistantClient {
     }));
     // 每个会话持有设置快照，思考强度与压缩阈值的改动通过 applyOverrides 同步。
     const sessionSettings = sdk.SettingsManager.inMemory(this.settings);
+    const skillGeneration = this.skills.generation;
     const { session } = await sdk.createAgentSession({
       cwd: this.root,
       agentDir: this.agentDir,
@@ -815,6 +811,7 @@ export class PiClient extends EventEmitter implements AssistantClient {
       tools: customTools.map((t) => t.name),
       customTools,
     });
+    this.skillPromptGeneration.set(session, skillGeneration);
     this.sessions.set(id, session);
     this.sessionSettings.set(id, sessionSettings);
   }
@@ -859,6 +856,12 @@ export class PiClient extends EventEmitter implements AssistantClient {
         })) as Array<Record<string, string>>;
         if (images.length && !session.model?.input?.includes('image')) {
           throw new Error('当前 Pi 模型不支持图片，请选择支持图片的模型。');
+        }
+        const generation = this.skills.generation;
+        if (this.skillPromptGeneration.get(session) !== generation) {
+          // Pi 1.5.2 会从 ResourceLoader 重建提示。保留本会话的工具，并在下一回合开始时更新。
+          session.setActiveToolsByName(session.getActiveToolNames());
+          this.skillPromptGeneration.set(session, generation);
         }
         await session.prompt(params.input.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('\n'), {
           images, expandPromptTemplates: false,

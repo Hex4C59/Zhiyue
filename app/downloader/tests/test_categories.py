@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from common import *
+import batches, library_db, library_records
 import categories,library
 
 README='''# 索引
@@ -23,27 +24,30 @@ class CategoryTests(unittest.TestCase):
   self.put('README.md',README.format(pdf=PDF,source=SOURCE))
   self.put('notes/L001_笔记.md',f'原文：{PDF}\n')
   self.put('outputs/汇报.md',f'见 {PDF}\n')
-  self.put('.zhiyue/batches/b1/下载状态.json',json.dumps({'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[]},ensure_ascii=False))
+  self.save_batch({'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[]})
   import library
   library.build(self.root,False)
+ def save_batch(self,state):
+  directory=batches.batch_dir(self.root,state['batch_id']);directory.mkdir(parents=True,exist_ok=True)
+  batches.write(self.root,directory,state)
  def tearDown(self):self.tmp.cleanup()
  def put(self,name,text=''):
   path=self.root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text,encoding='utf-8');return path
  def read(self,name):return (self.root/name).read_text('utf-8-sig')
- def catalog(self):return json.loads(self.read('.zhiyue/catalog/文献索引.json'))
+ def catalog(self):return library.stored(self.root)
 
 
  def test_library_read_does_not_write_a_stale_catalog(self):
-  catalog=self.root/'.zhiyue/catalog/文献索引.json';before=catalog.read_bytes()
+  before=library.stored(self.root)
   readme=self.root/'README.md';readme.write_text(readme.read_text('utf-8-sig')+chr(10)+'说明'+chr(10),encoding='utf-8')
   future=readme.stat().st_mtime+1;os.utime(readme,(future,future))
   result=library.read(self.root)
   self.assertEqual(len(result['records']),1)
-  self.assertEqual(catalog.read_bytes(),before)
+  self.assertEqual(library.stored(self.root),before)
  def test_rename_top_level_updates_sources_ledger_and_catalog(self):
   self.put('papers/08_SER/分组说明.md','原文：papers/08_SER/01_资源/paper.pdf'+chr(10))
   catalog=self.catalog();catalog['records'][0]['sha256']='a'*64;catalog['records'][0]['bytes']=12
-  save(self.root/'.zhiyue/catalog/文献索引.json',catalog)
+  library.publish(self.root,catalog)
   result=categories.rename(self.root,'08_SER','','语音识别')
   self.assertEqual(result,{'category':'08_语音识别','subcategory':''})
   self.assertFalse((self.root/'papers/08_SER').exists())
@@ -54,7 +58,7 @@ class CategoryTests(unittest.TestCase):
   self.assertIn('papers/08_语音识别/01_资源/paper.pdf',self.read('papers/08_语音识别/分组说明.md'))
   source=json.loads(self.read('papers/08_语音识别/01_资源/paper.来源.json'))
   self.assertEqual(source['当前路径'],'papers/08_语音识别/01_资源/paper.pdf')
-  ledger=json.loads(self.read('.zhiyue/batches/b1/下载状态.json'))
+  ledger=batches.read(self.root,'b1')[1]
   self.assertEqual(ledger['category'],'papers/08_语音识别')
   record=self.catalog()['records'][0]
   self.assertEqual(record['file'],'papers/08_语音识别/01_资源/paper.pdf')
@@ -78,7 +82,7 @@ class CategoryTests(unittest.TestCase):
   self.assertEqual(result,{'category':'08_SER','subcategory':'01_资料'})
   readme=self.read('README.md');self.assertIn('papers/08_SER/01_资料/paper.pdf',readme);self.assertNotIn(encoded,readme)
   self.assertTrue((self.root/'papers/08_SER/01_资料/paper.pdf').is_file())
-  self.assertEqual(json.loads(self.read('.zhiyue/batches/b1/下载状态.json'))['category'],'papers/08_SER')
+  self.assertEqual(batches.read(self.root,'b1')[1]['category'],'papers/08_SER')
   self.assertEqual(self.catalog()['records'][0]['file'],'papers/08_SER/01_资料/paper.pdf')
 
  def test_require_category_never_creates_a_missing_directory(self):
@@ -106,7 +110,7 @@ class CategoryTests(unittest.TestCase):
   self.assertTrue((self.root/'papers/09_父目录').is_dir())
   self.assertFalse((self.root/'papers/09_父目录/01_子目录').exists())
   (self.root/'papers/09_批次目录').mkdir()
-  save(self.root/'.zhiyue/batches/b2/下载状态.json',{'schema_version':1,'batch_id':'b2','category':'papers/09_批次目录','entries':[]})
+  self.save_batch({'schema_version':1,'batch_id':'b2','category':'papers/09_批次目录','entries':[]})
   with self.assertRaises(CliError) as raised:categories.delete(self.root,'09_批次目录','')
   self.assertEqual(raised.exception.exit_code,4)
   self.assertTrue((self.root/'papers/09_批次目录').is_dir())
@@ -139,11 +143,11 @@ class CategoryTests(unittest.TestCase):
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes(b'%PDF-1.4\nsynthetic archive')
   digest=sha256(incoming)
   state={'schema_version':1,'batch_id':'b1','category':'papers/不存在','entries':[{'item_id':'I0001','seq':1,'doi':'10.5555/test','title':'Paper','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','status':'verified','file':rel(self.root,incoming),'sha256':digest,'pages':1,'validation':{'all_pages_parsed':True,'identity_verified':True,'first_last_rendered':True,'sha256':digest},'events':[]}]}
-  save(self.root/'.zhiyue/batches/b1/下载状态.json',state)
+  self.save_batch(state)
   with self.assertRaises(CliError):archive(self.root,'b1')
   self.assertFalse((self.root/'papers/不存在').exists())
   archive(self.root,'b1',category='papers/08_SER')
-  ledger=json.loads(self.read('.zhiyue/batches/b1/下载状态.json'))
+  ledger=batches.read(self.root,'b1')[1]
   self.assertEqual(ledger['category'],'papers/08_SER')
   self.assertEqual(ledger['entries'][0]['status'],'archived')
   self.assertTrue((self.root/ledger['entries'][0]['file']).is_file())
@@ -157,9 +161,9 @@ class CategoryTests(unittest.TestCase):
   backup=self.root/'.zhiyue/tmp/b1/archive_backups';backup.mkdir(parents=True,exist_ok=True)
   save(backup/'I0001_归档事务.json',{'at':now(),'state':'prepared','item_id':'I0001','record':record})
   state={'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[{'item_id':'I0001','seq':1,'doi':'10.5555/test','title':'Paper','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','status':'verified','file':rel(self.root,incoming),'sha256':digest,'pages':1,'validation':{'all_pages_parsed':True,'identity_verified':True,'first_last_rendered':True,'sha256':digest},'events':[]}]}
-  save(self.root/'.zhiyue/batches/b1/下载状态.json',state)
+  self.save_batch(state)
   archive(self.root,'b1')
-  ledger=json.loads(self.read('.zhiyue/batches/b1/下载状态.json'))
+  ledger=batches.read(self.root,'b1')[1]
   self.assertEqual(ledger['entries'][0]['status'],'archived');self.assertEqual(ledger['entries'][0]['literature_id'],'L002')
   self.assertTrue((self.root/record['source_record']).is_file())
   self.assertEqual(sha256(dest),digest);self.assertIn('L002',self.read('README.md'))
@@ -171,12 +175,12 @@ class CategoryTests(unittest.TestCase):
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes(b'%PDF-1.4 commit ordering')
   digest=sha256(incoming)
   state={'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[{'item_id':'I0001','seq':1,'doi':'10.5555/test','title':'Paper','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','status':'verified','file':rel(self.root,incoming),'sha256':digest,'pages':1,'validation':{'all_pages_parsed':True,'identity_verified':True,'first_last_rendered':True,'sha256':digest},'events':[]}]}
-  save(self.root/'.zhiyue/batches/b1/下载状态.json',state)
+  self.save_batch(state)
   with patch.object(archiving.batches,'write',side_effect=RuntimeError('synthetic ledger failure')):
    with self.assertRaises(RuntimeError):archiving.archive(self.root,'b1')
   receipt=json.loads(self.read('.zhiyue/tmp/b1/archive_backups/I0001_归档事务.json'))
   self.assertEqual(receipt['state'],'prepared')
-  ledger=json.loads(self.read('.zhiyue/batches/b1/下载状态.json'))
+  ledger=batches.read(self.root,'b1')[1]
   self.assertEqual(ledger['entries'][0]['status'],'verified')
   self.assertTrue((self.root/receipt['record']['file']).is_file())
   self.assertTrue((self.root/receipt['record']['source_record']).is_file())
@@ -184,7 +188,7 @@ class CategoryTests(unittest.TestCase):
   archiving.archive(self.root,'b1')
   receipt=json.loads(self.read('.zhiyue/tmp/b1/archive_backups/I0001_归档事务.json'))
   self.assertEqual(receipt['state'],'committed')
-  ledger=json.loads(self.read('.zhiyue/batches/b1/下载状态.json'))
+  ledger=batches.read(self.root,'b1')[1]
   self.assertEqual(ledger['entries'][0]['status'],'archived')
   self.assertEqual(self.read('README.md').count('| L002 |'),1)
   self.assertTrue(any(r['literature_id']=='L002' for r in self.catalog()['records']))
@@ -194,7 +198,7 @@ class CategoryTests(unittest.TestCase):
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes(b'%PDF-1.4 view repair')
   digest=sha256(incoming)
   state={'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[{'item_id':'I0001','seq':1,'doi':'10.5555/test','title':'Paper','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','status':'verified','file':rel(self.root,incoming),'sha256':digest,'pages':1,'validation':{'all_pages_parsed':True,'identity_verified':True,'first_last_rendered':True,'sha256':digest},'events':[]}]}
-  save(self.root/'.zhiyue/batches/b1/下载状态.json',state)
+  self.save_batch(state)
   archiving.archive(self.root,'b1')
   journal=self.root/'.zhiyue/tmp/b1/archive_backups/I0001_归档事务.json';receipt=json.loads(journal.read_text('utf-8'))
   receipt['state']='prepared';save(journal,receipt)
@@ -210,9 +214,9 @@ class CategoryTests(unittest.TestCase):
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes(b'%PDF-1.4 reserved id')
   digest=sha256(incoming)
   state={'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[{'item_id':'I0001','seq':1,'doi':'10.5555/reserved','title':'Reserved','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','status':'verified','file':rel(self.root,incoming),'sha256':digest,'pages':1,'validation':{'all_pages_parsed':True,'identity_verified':True,'first_last_rendered':True,'sha256':digest},'events':[]}]}
-  save(self.root/'.zhiyue/batches/b1/下载状态.json',state)
+  self.save_batch(state)
   archive(self.root,'b1')
-  ledger=json.loads(self.read('.zhiyue/batches/b1/下载状态.json'))
+  ledger=batches.read(self.root,'b1')[1]
   self.assertEqual(ledger['entries'][0]['literature_id'],'L003')
   self.assertEqual(json.loads((backup/'I0001_归档事务.json').read_text('utf-8'))['state'],'prepared')
 
@@ -222,9 +226,9 @@ class CategoryTests(unittest.TestCase):
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes((self.root/PDF).read_bytes())
   digest=sha256(incoming)
   state={'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[{'item_id':'I0001','seq':1,'doi':'','title':'Paper','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','status':'verified','literature_id':'L001','file':rel(self.root,incoming),'sha256':digest,'pages':1,'validation':{'all_pages_parsed':True,'identity_verified':True,'first_last_rendered':True,'sha256':digest},'events':[]}]}
-  save(self.root/'.zhiyue/batches/b1/下载状态.json',state)
+  self.save_batch(state)
   with self.assertRaises(ValueError):archive(self.root,'b1')
-  ledger=json.loads(self.read('.zhiyue/batches/b1/下载状态.json'))
+  ledger=batches.read(self.root,'b1')[1]
   self.assertEqual(ledger['entries'][0]['status'],'verified')
 
  def test_repair_rebuilds_catalog_after_commit(self):
@@ -232,9 +236,9 @@ class CategoryTests(unittest.TestCase):
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes(b'%PDF-1.4 catalog repair')
   digest=sha256(incoming)
   state={'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[{'item_id':'I0001','seq':1,'doi':'10.5555/test','title':'Paper','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','status':'verified','file':rel(self.root,incoming),'sha256':digest,'pages':1,'validation':{'all_pages_parsed':True,'identity_verified':True,'first_last_rendered':True,'sha256':digest},'events':[]}]}
-  save(self.root/'.zhiyue/batches/b1/下载状态.json',state)
+  self.save_batch(state)
   archive(self.root,'b1')
-  save(self.root/'.zhiyue/catalog/文献索引.json',{'schema_version':1,'record_count':0,'records':[],'issues':[]})
+  library.publish(self.root,{'schema_version':1,'record_count':0,'records':[],'issues':[]})
   import run
   result=run.main(['--root',str(self.root),'repair'])
   self.assertEqual(result['catalog']['record_count'],2)

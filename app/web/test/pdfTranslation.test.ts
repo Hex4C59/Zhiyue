@@ -1,3 +1,4 @@
+import { seed } from './helpers/sqliteFixture.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -213,9 +214,9 @@ test('译本发布、Markdown 读取、图片资产边界、重新生成与取�
   await mkdir(papers);
   await mkdir(path.join(root, '.zhiyue/catalog'), { recursive: true });
   await writeFile(source, original);
-  await writeFile(path.join(root, '.zhiyue/catalog/文献索引.json'), JSON.stringify({
+  seed(root, 'catalog', {
     records: [{ literature_id: 'L001', file: 'papers/a.pdf' }],
-  }));
+  });
 
   const oldKey = sha256(JSON.stringify([sourceHash, model.fingerprint, PDF_TRANSLATION_REVISION]));
   const oldTime = '2026-01-01T00:00:00.000Z';
@@ -325,9 +326,9 @@ test('助手只读接口读取与当前原文匹配的最新已完成译本，�
   await mkdir(papers);
   await mkdir(path.join(root, '.zhiyue/catalog'), { recursive: true });
   await writeFile(source, original);
-  await writeFile(path.join(root, '.zhiyue/catalog/文献索引.json'), JSON.stringify({
+  seed(root, 'catalog', {
     records: [{ literature_id: 'L001', file: 'papers/a.pdf' }],
-  }));
+  });
   const key = sha256(JSON.stringify([sourceHash, model.fingerprint, PDF_TRANSLATION_REVISION]));
   const dir = path.join(root, '.zhiyue/data/translations/L001', key);
   await mkdir(dir, { recursive: true });

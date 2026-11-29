@@ -21,7 +21,7 @@
 
 ## 文献库写入
 
-- 文献库的 `README.md`、`.zhiyue/catalog/*`、批次台账中的分类路径及分类改名由库写锁保护。现有新建分类入口只用独占 `mkdir` 创建目录。
+- 文献库的 `README.md`、每库 `.zhiyue/data/library.sqlite`、派生 CSV、批次台账中的分类路径及分类改名由库写锁保护。现有新建分类入口只用独占 `mkdir` 创建目录。
 - 新增共享状态写入统一使用 `library_lock`。同时涉及两把锁时，先取批次锁，再取库写锁。实现见 [categories.py](app/downloader/categories.py)。
 - 分类改名和归档需要可重入的事务记录。恢复时先修复源文件和台账，再重建派生索引。
 

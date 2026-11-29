@@ -192,8 +192,12 @@ def parse_pdf(args):
 
     text = _clean_markdown(raw_text)
     text, image_count = _collect_images(text, md_file.parent, images_out)
+    # Windows 便携 Python 使用隔离模式，需要显式加入与入口同级的模块目录。
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from numeric_tables import restore_numeric_tables
+    text, table_images = restore_numeric_tables(text, snapshot, images_out)
     (parsed_dir / 'source.md').write_text(text, encoding='utf-8')
-    send('parsed', markdown=str(parsed_dir / 'source.md'), images=image_count)
+    send('parsed', markdown=str(parsed_dir / 'source.md'), images=image_count + table_images)
 
 
 def publish(args):

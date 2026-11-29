@@ -1,3 +1,5 @@
+import { seed } from './helpers/sqliteFixture.js';
+import { libraryDbSync } from '../src/lib/libraryDb.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath, stat } from 'node:fs/promises';
@@ -38,7 +40,7 @@ async function fixture(t: test.TestContext): Promise<Fixture> {
   const records: FixtureRecord[] = [
     { literature_id: 'L001', title: 'Paper', authors: 'Alice; Bob', file, source_record: source, versions: [] },
   ];
-  await put('.zhiyue/catalog/文献索引.json', JSON.stringify({ records }));
+  seed(root, 'catalog', { records });
   await put(file, '%PDF-test');
   await put(source, JSON.stringify({ display_title_zh: '中文题名', 用户阅读状态: '已读' }));
   await put('notes/子目录/L001_笔记.md', '# Note');
@@ -69,8 +71,8 @@ test('catalog enrichment and user-only reading persistence; refresh sees catalog
   await assert.rejects(library.updatePaper('L001', { readStatus: 'done' }));
   await assert.rejects(library.updatePaper('L002', { starred: true }));
   records.push({ literature_id: 'L002', file: 'papers/08_SER/second.pdf', authors: [] });
-  await put('.zhiyue/catalog/文献索引.json', JSON.stringify({ records }));
-  assert.equal((await library.getLibrary()).stats.total, 1);
+  seed(library.root, 'catalog', { records });
+  assert.equal((await library.getLibrary()).stats.total, 2);
   await library.refresh(); assert.equal((await library.getLibrary()).stats.total, 2);
 });
 
@@ -80,7 +82,7 @@ test('跨目录版本及来源记录在各自文件夹可见，同一篇在父�
     file: 'papers/08_SER/02_正式版/paper.pdf', source_record: 'papers/08_SER/02_正式版/paper.来源.json',
     versions: [{ source_record: 'papers/09_来源/paper.来源.json' }],
   }];
-  await put('.zhiyue/catalog/文献索引.json', JSON.stringify({ records }));
+  seed(library.root, 'catalog', { records });
   const { stats, papers, categories } = await library.getLibrary();
   assert.equal(stats.total, 1);
   assert.equal(papers[0]?.file, file);
@@ -106,8 +108,8 @@ test('按编号查询只复制单篇，返回值隔离且刷新同步编号索�
     assert.deepEqual(await library.getPaper('L001'), expected);
     assert.equal(await library.getPaper('missing'), null);
     records.push({ literature_id: 'L002', title: '新文献', file: 'papers/08_SER/new.pdf' });
-    await put('.zhiyue/catalog/文献索引.json', JSON.stringify({ records }));
-    assert.equal(await library.getPaper('L002'), null);
+    seed(library.root, 'catalog', { records });
+    assert.equal((await library.getPaper('L002'))?.title, '新文献');
     await library.refresh();
     assert.equal((await library.getPaper('L002'))?.title, '新文献');
   } finally { globalThis.structuredClone = clone; }
@@ -116,16 +118,16 @@ test('按编号查询只复制单篇，返回值隔离且刷新同步编号索�
 test('单篇查询看到外部阅读状态修改，更新仅读取一次并返回提交后的单篇', async t => {
   const { library, put } = await fixture(t);
   assert.equal((await library.getPaper('L001'))?.readStatus, 'unread');
-  await put('.zhiyue/data/reading.json', JSON.stringify({ L001: { readStatus: 'reading', starred: true } }));
+  libraryDbSync(library.root, 'state.patch', { id: 'L001', fields: { readStatus: 'reading', starred: true } });
   assert.equal((await library.getPaper('L001'))?.readStatus, 'reading');
   assert.equal((await library.getPaper('L001'))?.starred, true);
-  await put('.zhiyue/data/reading.json', JSON.stringify({ L001: { readStatus: 'read', starred: false } }));
+  libraryDbSync(library.root, 'state.patch', { id: 'L001', fields: { readStatus: 'read', starred: false } });
   assert.equal((await library.getPaper('L001'))?.readStatus, 'read');
   const read = library._reading.bind(library);
   let reads = 0;
   library._reading = () => { reads++; return read(); };
   const updated = await library.updatePaper('L001', { starred: true });
-  assert.equal(reads, 1);
+  assert.equal(reads, 0);
   assert.equal(updated?.readStatus, 'read');
   assert.equal(updated?.starred, true);
   assert.equal(updated?.notes.length, 1);
@@ -133,33 +135,12 @@ test('单篇查询看到外部阅读状态修改，更新仅读取一次并返�
 
 test('提交前未完成的只读状态不能覆盖后续串行更新', async t => {
   const { library, put } = await fixture(t);
-  await put('.zhiyue/data/reading.json', JSON.stringify({ L001: { readStatus: 'unread', starred: false } }));
+  libraryDbSync(library.root, 'state.patch', { id: 'L001', fields: { readStatus: 'unread', starred: false } });
   const before = await library._reading();
-  let release!: (reading: typeof before) => void;
-  const delayed = new Promise<typeof before>((resolve) => { release = resolve; });
-  const read = library._reading.bind(library);
-  let intercept = true;
-  let reader!: ReturnType<Library['getPaper']>;
-  library._reading = () => {
-    const operation = read();
-    if (!intercept) return operation;
-    intercept = false;
-    return operation.then((value) => {
-      // 模拟读取已取得旧字节、JSON 解析尚未完成；只读查询可在原子替换前启动。
-      Object.assign(library, { reading: delayed });
-      reader = library.getPaper('L001');
-      return value;
-    });
-  };
-  try {
-    assert.equal((await library.updatePaper('L001', { starred: true }))?.starred, true);
-    const next = library.updatePaper('L001', { readStatus: 'read' });
-    release(before);
-    assert.equal((await reader)?.starred, false);
-    assert.equal((await next)?.starred, true);
-    const saved = JSON.parse(await readFile(path.join(library.stateDir, 'reading.json'), 'utf8'));
-    assert.deepEqual(saved.L001, { readStatus: 'read', starred: true });
-  } finally { release(before); }
+  const external = new Library({ root: library.root, stateDir: library.stateDir });
+  await Promise.all([external.updatePaper('L001', { readStatus: 'read' }), library.updatePaper('L001', { starred: true })]);
+  assert.equal(before.L001?.starred, false);
+  assert.deepEqual((await library._reading()).L001, { readStatus: 'read', starred: true });
 });
 
 test('empty folders appear as categories and new folders continue numbering', async t => {

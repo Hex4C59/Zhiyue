@@ -61,15 +61,15 @@ flowchart LR
 - 关闭窗口只隐藏到托盘，Node 和正在运行的任务继续。
 - 助手的 `/quit` 由桌面页面请求本地服务。服务在返回回执后通过标准输出发送 `ZHIYUE_QUIT`，外壳进入同一退出流程。
 - 托盘“退出”调用 `app.exit(0)`，`RunEvent::Exit` 执行 `stop_sidecar`：先置位退出标志，避免崩溃监控误报，再用 `taskkill /PID <pid> /T /F` 终止 Node 进程树，最后以 `kill` 和 `wait` 兜底。更新安装前由 `on_before_exit` 调用同一函数，安装完成后由 Tauri 重新启动应用。
-- 由于使用 `/F` 强制终止，即使托盘正常退出，Node 的 `jobs.close()`、`translations.close()`、`SIGTERM` 收尾和 Python 侧的事务收尾都不会执行；库写锁由操作系统在进程结束时释放，正在运行或排队的下载任务在下次启动标为中断。翻译队列随进程结束清空，已发布译本仍保留。
+- 由于使用 `/F` 强制终止，即使托盘正常退出，Node 的 `jobs.close()`、`translations.close()`、`SIGTERM` 收尾和 Python 侧的事务收尾都不会执行；库写锁由操作系统在进程结束时释放，正在运行或排队的下载任务在下次启动标为中断。翻译任务与批次保存在库数据库中，重启按发布凭据恢复状态。
 - 强制结束桌面进程（任务管理器、注销、外壳崩溃）不会执行 `stop_sidecar`；Windows 作业对象设置 `KILL_ON_JOB_CLOSE`，桌面进程结束时由内核一并终止 Node 及其子进程。
-- 任务中断因此不依赖退出时写状态：下次启动由 `JobManager` 读取 `.zhiyue/data/jobs.json` 并标为失败，流式聊天标为中断，归档按事务日志恢复。
+- 任务中断因此不依赖退出时写状态：下次启动由 `JobManager` 读取 库数据库的 `download_jobs` 表 并标为失败，流式聊天标为中断，归档按事务日志恢复。
 
 **任务重启处理**
 
-- 启动时读取 `.zhiyue/data/jobs.json`，把 `running` 和 `queued` 任务改为 `failed`，错误为“进程重启，任务已中断；请检查批次后手动续跑”；日志保留最后 10 万字符并脱敏。
+- 启动时读取 库数据库的 `download_jobs` 表，把 `running` 和 `queued` 任务改为 `failed`，错误为“进程重启，任务已中断；请检查批次后手动续跑”；日志保留最后 10 万字符并脱敏。
 - 排队下载任务不自动重放：没有执行记录，重放会脱离批次台账。用户需要检查批次后重新提交或续跑。
-- 翻译队列和批次历史不跨进程保留；重新选择原范围提交，默认跳过与原文匹配的已完成译本。
+- 翻译批次及请求签名跨进程保留。重试默认跳过与原文匹配的已完成译本。
 - 归档的 `prepared` 事务不自动修复：先按“归档事务的证据与恢复”核对现场，再用 `run.py repair` 续跑；已预留的 L 号不会重复分配。
 
 **已知限制**
@@ -81,9 +81,9 @@ flowchart LR
 
 ### 本地 PDF 从导入到出现在列表
 
-1. `ImportPaperDialog.submit` 校验书目表单和核对勾选，逐个调用 `workspace.uploadFile`。`POST /api/uploads` 校验扩展名、大小和 PDF 文件头，把内容写到 `.zhiyue/data/uploads/` 并在 `.zhiyue/data/uploads.json` 登记，返回上传 ID。随后 `workspace.importPdfs` 发 `POST /api/library/import`，携带上传 ID、书目信息和分类。服务端按 ID 查找已登记文件。[导入对话框](app/web/frontend/components/ImportPaperDialog.vue) · [workspace.ts](app/web/frontend/lib/workspace.ts) · [server.ts](app/web/src/server.ts)
-2. `JobManager.startLocalImports` 检查分类、上传位置和元数据，每次提交读取一次索引，按 SHA-256 建表，对照库内有效主记录和本批已出现的文件查重。分类不存在时在提交任务前按编号规则创建；`import` 只接受已存在的分类目录。部分重复时跳过对应项，全部跳过时返回 409。`_enqueue` 在 `.zhiyue/data/jobs.json` 持久化任务，接口以 202 返回 `{ job, skipped }`。后台队列顺序运行 `import → 每项 attach、review --accept-identity → 整批 archive`。身份确认来自前端勾选，提交载荷没有单独的确认字段，后台按此入口传入人工身份确认参数。[jobs.ts](app/web/src/lib/jobs.ts) · [server.ts](app/web/src/server.ts) · [导入和查重测试](app/web/test/jobs.test.ts)
-3. `run.py:main` 按批次加锁。`workflow.ingest` 把候选放到 `.zhiyue/tmp/`，用 `validation.verify` 检查身份、解析和首末页渲染，将结果写进 `.zhiyue/batches/<批次>/下载状态.json`。`archiving.archive` 在批次锁内取库写锁，重新读取批次台账，检查身份、全页解析、首末页渲染及哈希，分配或复用 L 编号，保存原字节和同名 `.来源.json`，更新文献库 README、批次及由 `library.build` 生成的 `.zhiyue/catalog/文献索引.json` 等目录文件。分类目录缺失时停止并提示修复台账，不再自动创建。未通过项留在批次，供人工处理或续跑。归档涉及多个文件，按 PDF → 来源记录 → README → 批次台账 → 派生索引的顺序写入；事务日志的 `prepared`/`committed` 语义和恢复依据见下文“归档事务的证据与恢复”。[run.py](app/downloader/run.py) · [workflow.py](app/downloader/workflow.py) · [validation.py](app/downloader/validation.py) · [batches.py](app/downloader/batches.py) · [archiving.py](app/downloader/archiving.py) · [索引构建](app/downloader/library.py)
+1. `ImportPaperDialog.submit` 校验书目表单和核对勾选，逐个调用 `workspace.uploadFile`。`POST /api/uploads` 校验扩展名、大小和 PDF 文件头，把内容写到 `.zhiyue/data/uploads/` 并在 库数据库的 `uploads` 表 登记，返回上传 ID。随后 `workspace.importPdfs` 发 `POST /api/library/import`，携带上传 ID、书目信息和分类。服务端按 ID 查找已登记文件。[导入对话框](app/web/frontend/components/ImportPaperDialog.vue) · [workspace.ts](app/web/frontend/lib/workspace.ts) · [server.ts](app/web/src/server.ts)
+2. `JobManager.startLocalImports` 检查分类、上传位置和元数据，每次提交读取一次索引，按 SHA-256 建表，对照库内有效主记录和本批已出现的文件查重。分类不存在时在提交任务前按编号规则创建；`import` 只接受已存在的分类目录。部分重复时跳过对应项，全部跳过时返回 409。`_enqueue` 在 库数据库的 `download_jobs` 表 持久化任务，接口以 202 返回 `{ job, skipped }`。后台队列顺序运行 `import → 每项 attach、review --accept-identity → 整批 archive`。身份确认来自前端勾选，提交载荷没有单独的确认字段，后台按此入口传入人工身份确认参数。[jobs.ts](app/web/src/lib/jobs.ts) · [server.ts](app/web/src/server.ts) · [导入和查重测试](app/web/test/jobs.test.ts)
+3. `run.py:main` 按批次加锁。`workflow.ingest` 把候选放到 `.zhiyue/tmp/`，用 `validation.verify` 检查身份、解析和首末页渲染，将结果写进 库数据库的 `download_items` 表。`archiving.archive` 在批次锁内取库写锁，重新读取批次台账，检查身份、全页解析、首末页渲染及哈希，分配或复用 L 编号，保存原字节和同名 `.来源.json`，更新文献库 README、批次及由 `library.build` 生成的 `.zhiyue/catalog/文献索引.json` 等目录文件。分类目录缺失时停止并提示修复台账，不再自动创建。未通过项留在批次，供人工处理或续跑。归档涉及多个文件，按 PDF → 来源记录 → README → 批次台账 → 派生索引的顺序写入；事务日志的 `prepared`/`committed` 语义和恢复依据见下文“归档事务的证据与恢复”。[run.py](app/downloader/run.py) · [workflow.py](app/downloader/workflow.py) · [validation.py](app/downloader/validation.py) · [batches.py](app/downloader/batches.py) · [archiving.py](app/downloader/archiving.py) · [索引构建](app/downloader/library.py)
 4. `_enqueue` 从批次重新统计 `job.result.counts`。终态任务事件使服务侧 `Library.refresh` 清理缓存。导入对话框轮询 `GET /api/jobs/:id` 并重新读取 `GET /api/library`，通用工作区也处理 SSE 任务更新；SSE 只负责实时推送，断线后由轮询和 `GET /api/downloads` 补查已知任务，见下文“事件推送、断线恢复与停止”。以 `counts.archived` 判断归档数量，`completed` 仅表示命令流程结束。部分失败要查步骤日志与批次台账。[jobs.ts](app/web/src/lib/jobs.ts) · [server.ts](app/web/src/server.ts) · [导入对话框](app/web/frontend/components/ImportPaperDialog.vue) · [workspace.ts](app/web/frontend/lib/workspace.ts)
 
 归档时先读取编号、DOI 和来源元数据。批次提交后统一发布索引。候选、拟复用的旧主文件、恢复现场和复制结果按实际字节核验。其余主文件用 `.zhiyue/catalog/archive-digests.json` 中与路径、文件标识、大小和高精度时间匹配的摘要，与最新来源记录比较。缓存由归档在库写锁内重建，显式 `catalog` 默认重新计算全部主文件摘要。
@@ -151,7 +151,7 @@ flowchart LR
 
 取消排队项立即生效；取消运行项后先等待解析进程、所有已启动的并发模型请求及临时目录清理，才释放执行位置。工作器用 `Promise.allSettled` 等待所有已启动的段落工作器，再传播取消或首个异常。进入保存阶段后继续完成原子发布，批次其余排队项仍取消。`close()` 先关闭派发并取消待执行项，再中止可取消任务并等待当前操作结束。
 
-[工作区翻译状态](app/web/frontend/lib/workspaceTranslations.ts) 独立维护选择集合、共享模型偏好、提交请求 ID 与全局快照。文献列表打开弹窗时保存当前筛选与排序范围，不改助手上下文。启动、断线恢复和事件修订不连续时补查完整快照。连接正常时通过轻量状态接口核对修订，保留模型与解析环境变更。批次汇总区分已生成、已跳过、失败和已取消，重试只提交失败及取消项。队列与批次历史只存在于当前服务进程，刷新页面或关闭到托盘不影响运行；退出后重新提交原范围，依靠已发布译本的原文哈希跳过已完成项。回归见[批次 API 测试](app/web/test/pdfTranslationBatch.test.ts)、[队列测试](app/web/test/pdfTranslationQueue.test.ts) 与[界面测试](app/web/test/frontend-translations.test.ts)。
+[工作区翻译状态](app/web/frontend/lib/workspaceTranslations.ts) 独立维护选择集合、共享模型偏好、提交请求 ID 与全局快照。文献列表打开弹窗时保存当前筛选与排序范围，不改助手上下文。启动、断线恢复和事件修订不连续时补查完整快照。连接正常时通过轻量状态接口核对修订，保留模型与解析环境变更。批次汇总区分已生成、已跳过、失败和已取消，重试只提交失败及取消项。执行调度在内存中进行，批次与逐篇状态保存在每库 SQLite。重启按发布凭据恢复终态。回归见[批次 API 测试](app/web/test/pdfTranslationBatch.test.ts)、[队列测试](app/web/test/pdfTranslationQueue.test.ts) 与[界面测试](app/web/test/frontend-translations.test.ts)。
 
 ### 事件推送、断线恢复与停止
 
@@ -163,13 +163,13 @@ flowchart LR
 - 归类运行从 `GET /api/chats/:id` 与关联的 `GET /api/jobs/:id` 补查；即使 SSE 连通也轮询当前活动归类。`classifyRun` 的修订号覆盖运行及提案变化，慢响应不能恢复已处理提案或把终态回退到运行中。[workspaceClassifications.ts](app/web/frontend/lib/workspaceClassifications.ts)
 - 翻译事件和完整快照携带队列修订号。受理时一次推送成员及初始队位，后续按逐篇事件更新进度、计数和批次终态。界面按入队顺序显示剩余队位，重连和发现修订缺口时合并快照请求。下载任务的补查范围继续遵循上述规则。[workspaceTranslations.ts](app/web/frontend/lib/workspaceTranslations.ts) · [workspaceEvents.ts](app/web/frontend/lib/workspaceEvents.ts)
 
-- `job` 仍发送当前完整任务快照；日志立即脱敏并保留最后 10 万字符，日志专用通知每任务最多每 100 毫秒一次，阶段和终态立即带上最新日志。任务快照由 `SnapshotWriter` 合并，仅开始写入时序列化最新任务；相应修订成功原子替换后才解除保存等待，失败向所有未提交等待者报告，后续可重试；首次入队保存失败会移除尚未受理的内存任务，避免留下无法执行的排队记录。关闭时刷新日志并等待工作与最新快照，不遗留日志计时器。下载批次摘要按真实台账路径、mtime、ctime 与大小缓存，命中前仍做路径校验，失效读取最多四路并发。[snapshotWriter.ts](app/web/src/lib/snapshotWriter.ts) · [jobs.ts](app/web/src/lib/jobs.ts)
+- `job` 仍发送当前完整任务快照；日志立即脱敏并保留最后 10 万字符，日志专用通知每任务最多每 100 毫秒一次，阶段和终态立即带上最新日志。任务按编号串行提交 SQLite 事务，日志按任务合并，关闭时等待提交结束。批次摘要来自只读事务。[library_db.py](app/downloader/library_db.py) · [jobs.ts](app/web/src/lib/jobs.ts)
 
 **停止的作用范围**
 
 - `POST /api/chats/:id/interrupt` 进入 `ChatService.interrupt`：标记本轮 cancelled 并调用 SDK 的 `turn/interrupt`；轮次仍在 `turn/start` 时等 turn ID 返回后再中断；本地没有活动轮次时直接记为 `interrupted`。作用只限模型轮次，轮次结束时 `finish` 按 `turn/completed` 记录终态（中止为 `interrupted`），并拒绝该会话的待审批项。[chat.ts](app/web/src/lib/chat.ts) · [pi.ts](app/web/src/lib/pi.ts)
 - 已入队或正在运行的下载不受停止影响：`JobManager` 的顺序队列继续执行，`job` 事件继续推送，前端继续轮询。目前没有取消任务的接口，停止后仍可能出现下载、核验和归档写入；归档按事务日志提交，不因停止回退。[jobs.ts](app/web/src/lib/jobs.ts) · [server.ts](app/web/src/server.ts)
-- 翻译提供独立的单篇与批次取消接口，等待底层操作和清理后再运行下一篇；助手停止不会取消翻译。翻译队列不持久化，进程退出后需重新提交，完成译本仍可读。[pdfTranslationQueue.ts](app/web/src/lib/pdfTranslationQueue.ts)
+- 翻译提供独立的单篇与批次取消接口，等待底层操作和清理后再运行下一篇；助手停止不会取消翻译。进程退出后可从库数据库恢复历史，手动重试未完成项。[pdfTranslationQueue.ts](app/web/src/lib/pdfTranslationQueue.ts)
 - 只有进程退出（托盘退出以 `taskkill /T /F` 结束 Node）才中断下载队列：运行中和排队下载任务在下次启动标为 `failed`，排队任务不自动重放；流式回答在服务重启时标为 `interrupted`。后台是否仍在工作，以任务中心状态为准，不能从问答是否停止推断。[桌面进程的生命周期](#桌面进程的生命周期) · [jobs.ts](app/web/src/lib/jobs.ts)
 
 ## 4. 架构约束与决策
@@ -177,8 +177,8 @@ flowchart LR
 | 修改时要守住的边界 | 现有保证与验证入口 |
 | --- | --- |
 | 桌面壳管理进程与窗口，Vue 通过本地 HTTP/SSE 使用业务能力 | Tauri 的 `run` 注册插件与窗口逻辑。主业务接口集中在 `createApp`，由本地服务校验 Host、Origin、跨站标记与请求类型；这些校验只排除浏览器跨源和域名重绑定，不构成登录鉴权，本机任意进程可直接调用。资料读取经 `Library.safeFile` 和真实路径检查，信任假设见下文“本机接口的信任边界”。变更文件接口时保持索引和目录边界。[Tauri 权限](app/desktop/src-tauri/capabilities/default.json) · [server.ts](app/web/src/server.ts) · [HTTP 测试](app/web/test/server.test.ts) · [资料边界测试](app/web/test/library.test.ts) |
-| 添加论文走 Python 归档，阅读标记走 Node | `archive` 在批次锁内取库写锁，保留原文和版本，编号在这里分配。`library.build` 从文献库 README 与来源记录生成索引。`Library.updatePaper` 只接受阅读状态和收藏字段，排队写入 `.zhiyue/data/reading.json`。分类改名也由 Python 文献工具在库写锁下移动目录并同步引用、批次台账和索引；单篇文献移分类同理，搬主文件、同目录版本与来源记录后同步 README、笔记与成果引用、台账条目和索引；界面的拖动只调用 `POST /api/papers/:id/move`，实际搬文件仍由 Python 完成，不自动建目录；Node 只做请求校验。新建顶层或子文件夹只在目标目录做一次独占 `mkdir`，子文件夹沿用两位编号前缀。删除分类在库写锁内检查主版本、其他版本、来源记录的索引引用和实际目录；没有文献且仅剩说明、旧下载报告、历史 API XML/TXT 下载响应与内部空目录时，整体移到 `.zhiyue/trash/categories/`；API XML/TXT 可能包含全文副本，字节原样保留。原文、来源侧车、未知文件、链接以及仍被批次台账引用的目录会阻止删除。相关迁移须按团队约定一次性切换。[archiving.py](app/downloader/archiving.py) · [categories.py](app/downloader/categories.py) · [library.ts](app/web/src/lib/library.ts) · [归档与并发编号测试](app/downloader/tests/test_workflow.py) · [分类事务测试](app/downloader/tests/test_categories.py) · [协作约定](AGENTS.md) |
-| 任务队列、批次台账与归档文件是三类状态 | Node 的 `JobManager` 对下载及维护任务串行调度并持久化，Python CLI 对批次操作加锁，归档和分类结构改动共用库写锁。进程重启时，这些排队中和运行中的任务会被标为失败并提示查看批次后续跑。翻译使用独立的 `PdfTranslationQueue`，队列仅保留在内存，发布沿用库写锁。同一库的写入范围、锁顺序和恢复规则见下文“文献库写入与并发”。[jobs.ts](app/web/src/lib/jobs.ts) · [run.py](app/downloader/run.py) · [categories.py](app/downloader/categories.py) · [归档锁](app/downloader/archiving.py) |
+| 添加论文走 Python 归档，阅读标记走 Node | `archive` 在批次锁内取库写锁，保留原文和版本，编号在这里分配。`library.build` 从文献库 README 与来源记录生成索引。`Library.updatePaper` 只接受阅读状态和收藏字段，排队写入 库数据库的 `paper_state` 表。分类改名也由 Python 文献工具在库写锁下移动目录并同步引用、批次台账和索引；单篇文献移分类同理，搬主文件、同目录版本与来源记录后同步 README、笔记与成果引用、台账条目和索引；界面的拖动只调用 `POST /api/papers/:id/move`，实际搬文件仍由 Python 完成，不自动建目录；Node 只做请求校验。新建顶层或子文件夹只在目标目录做一次独占 `mkdir`，子文件夹沿用两位编号前缀。删除分类在库写锁内检查主版本、其他版本、来源记录的索引引用和实际目录；没有文献且仅剩说明、旧下载报告、历史 API XML/TXT 下载响应与内部空目录时，整体移到 `.zhiyue/trash/categories/`；API XML/TXT 可能包含全文副本，字节原样保留。原文、来源侧车、未知文件、链接以及仍被批次台账引用的目录会阻止删除。相关迁移须按团队约定一次性切换。[archiving.py](app/downloader/archiving.py) · [categories.py](app/downloader/categories.py) · [library.ts](app/web/src/lib/library.ts) · [归档与并发编号测试](app/downloader/tests/test_workflow.py) · [分类事务测试](app/downloader/tests/test_categories.py) · [协作约定](AGENTS.md) |
+| 任务队列、批次台账与归档文件是三类状态 | Node 的 `JobManager` 对下载及维护任务串行调度并持久化，Python CLI 对批次操作加锁，归档和分类结构改动共用库写锁。进程重启时，这些排队中和运行中的任务会被标为失败并提示查看批次后续跑。翻译使用独立的 `PdfTranslationQueue`，执行历史存入 `translation_*` 表，发布沿用库写锁。同一库的写入范围、锁顺序和恢复规则见下文“文献库写入与并发”。[jobs.ts](app/web/src/lib/jobs.ts) · [run.py](app/downloader/run.py) · [categories.py](app/downloader/categories.py) · [归档锁](app/downloader/archiving.py) |
 | 模型能力由文献工具清单限定，正式笔记由用户定稿 | `AssistantService` 注册 `dynamicTools`，`PiClient.createSession` 只把清单中的文献工具交给 SDK；扩展加载器返回空，技能只从库内 `.zhiyue/skills` 扫描，系统提示列出名称与描述，正文按需读取。斜杠命令分两层：`/help`、`/skills`、`/compact` 由 `ChatService.command` 直接回执或调用 Pi 的 `thread/compact`，不进入模型；`/skill:<名称>` 与 Pi 的技能命令同格式展开后作为普通用户回合发送，聊天记录只保留单行指令。新增工具在 `serverRequest` 校验输入后复用已有服务。上下文与外发范围见“模型上下文与数据外发”，各工具确认点见“文献工具的影响与确认点”：工具触发的下载在同一任务里自动归档，正式笔记仍由草稿确认端点写入。流式终态和停止时序有测试。[assistants.ts](app/web/src/lib/assistants.ts) · [pi.ts](app/web/src/lib/pi.ts) · [chat.ts](app/web/src/lib/chat.ts) · [会话与工具测试](app/web/test/chat.test.ts) |
 
 仓库中未找到独立 ADR。表中记录的是当前代码、测试或维护约定可确认的边界。当前由桌面 WebView 通过本机 HTTP 发起请求、以 SSE 接收异步事件；这是实现现状，不代表已确认长期保留该接口方式。保留 HTTP/SSE 的理由，以及接口是否只服务桌面 WebView 或面向其他本机客户端，仍待维护者确认。
@@ -251,9 +251,9 @@ flowchart LR
 
 ### 文献库写入与并发
 
-共享写入指 `README.md`、`.zhiyue/catalog/*`、批次台账中的分类路径，以及 `papers/` 下的分类目录本身。它们只由 Python 文献工具在库写锁 `.zhiyue/library.write.lock` 下修改。Node 的任务队列只保证同一进程内的提交顺序，不替代文件锁。
+共享写入指 `README.md`、书目查询表与 `.zhiyue/catalog/文献总目录.csv`、批次台账中的分类路径，以及 `papers/` 下的分类目录本身。它们只由 Python 文献工具在库写锁 `.zhiyue/library.write.lock` 下修改。Node 的任务队列只保证同一进程内的提交顺序，不替代文件锁。
 
-锁按固定顺序获取：批次命令先取 `.zhiyue/batches/.<批次>.lock`，需要修改共享状态时再取库写锁；归档在批次锁内完成编号、复制、来源记录、README 和索引更新。分类改名只取库写锁，对批次台账的 `category` 使用写入前比对（CAS），不反向等待批次锁，避免与归档形成等待环。新建顶层或子文件夹只在目标目录做一次独占 `mkdir`，不写 README 或索引；导入前由 Node 按编号规则创建分类，`import` 和 `archive` 只接受已存在的分类目录。
+锁按固定顺序获取：批次命令先取 `.zhiyue/batches/.<批次>.lock`，需要修改共享状态时再取库写锁；归档在批次锁内完成编号、复制、来源记录、README 和索引更新。分类改名只取库写锁，在事务中更新批次分类与条目路径，不反向等待批次锁，避免与归档形成等待环。新建顶层或子文件夹只在目标目录做一次独占 `mkdir`，不写 README 或索引；导入前由 Node 按编号规则创建分类，`import` 和 `archive` 只接受已存在的分类目录。
 
 | 场景 | 行为 |
 | --- | --- |
@@ -262,7 +262,7 @@ flowchart LR
 | 改名与排队中的导入/下载 | 改名不等待尚未开始的队列；任务开始后分类已改名会失败，需重新提交 |
 | 两个归档或两个改名 | 库写锁串行；编号在锁内分配，不重复 |
 | 新建分类与归档/改名 | 新建只做独占 `mkdir`；编号冲突返回 409 |
-| 阅读标记、预览、列表 | 只读或只写 `reading.json`，不取库写锁 |
+| 阅读标记、预览、列表 | 只读查询并行执行，阅读标记以库写锁保护字段级更新 |
 | 运行中用资源管理器移动或删除文件 | 不支持；操作失败并保留事务记录 |
 | 两台机器或网络盘共享同一库 | 不支持；锁和路径检查按本机假设 |
 
@@ -275,26 +275,26 @@ flowchart LR
 | `README.md` | 表格链接、正文路径、`<...>` 和百分号编码形式 | 重写；写入前比对读取时的字节 |
 | `papers/**/*.来源.json` | `当前路径` 等路径字段 | 结构化前缀替换 |
 | `papers/**`、`notes/`、`synthesis/`、`outputs/` 的文本 | 旧路径文本 | 幂等替换；超过 4 MB 的文件跳过 |
-| `.zhiyue/batches/*/下载状态.json` | `category` 及子分类前缀 | CAS 重写 |
+| `download_batches`、`download_items` 与 `download_related` | `category` 及子分类前缀 | 事务内更新受影响记录 |
 | `.zhiyue/tmp/*/archive_backups/*_归档事务.json` | `record.file`、`record.source_record` | 前缀替换，供归档恢复使用 |
-| `.zhiyue/catalog/*` | `file`、`source_record`、版本路径 | 由 `library.build` 重建；已有同名文件的哈希保留 |
-| `reading.json`、临时目录、历史备份、预览缓存 | 不随改名变化 | 不改 |
+| 书目查询表与 `.zhiyue/catalog/文献总目录.csv` | `file`、`source_record`、版本路径 | 由 `library.build` 重建；已有同名文件的哈希保留 |
+| `paper_state`、临时目录、历史备份、预览缓存 | 不随改名变化 | 不改 |
 
 执行顺序固定为“目录 → README → 源文件 → 台账和归档事务 → 派生索引”。派生文件可以重建，所以放在最后；源文件先改，失败时只需重跑后续步骤。
 
 ### 归档事务的证据与恢复
 
-归档跨多个文件写入；JSON、来源记录和 README 用临时文件替换，PDF 复制直接写目标文件，崩溃可能留下哈希不符的半截文件，恢复时按冲突停止。需要判断的是多个文件之间的阶段差。`committed` 只表示不可重建的归档写入已经完成：PDF 字节、`.来源.json`、README 的 L 行和批次台账。`下载结果.md`、`待处理清单.csv` 与 `.zhiyue/catalog/*` 是派生视图，允许滞后，恢复时重建，不能作为提交证据。
+归档跨多个文件写入；JSON、来源记录和 README 用临时文件替换，PDF 复制直接写目标文件，崩溃可能留下哈希不符的半截文件，恢复时按冲突停止。需要判断的是多个文件之间的阶段差。`committed` 只表示不可重建的归档写入已经完成：PDF 字节、`.来源.json`、README 的 L 行和批次台账。`下载结果.md`、`待处理清单.csv` 与 书目查询表与 `.zhiyue/catalog/文献总目录.csv` 是派生视图，允许滞后，恢复时重建，不能作为提交证据。
 
 | 落盘物 | 能证明 | 不能证明 | 恢复时先核对 | 可否重建 |
 | --- | --- | --- | --- | --- |
 | `papers/**/*.pdf` | 该 L 号的正本字节已落盘；与事务记录、来源记录、台账的 SHA-256 一致时内容完整 | 元数据、README 行、台账状态是否已写 | 目标存在；`sha256(dest) == record.sha256 == 批次条目.sha256`；不一致即停 | 否，唯一正本；只校验不覆盖 |
 | `papers/**/*.来源.json` | 编号、路径、题录、来源、下载和归档日期、页数、字节数、哈希、核验结果、批次、下载历史 | README 行和台账是否已推进 | `文献编号`、`当前路径` 与事务记录一致；冲突即停 | 缺失时可从事务记录和批次条目补建；归档日期、下载历史不能凭空重建；存在即不覆盖 |
 | `README.md` 的 L 行 | L 号已分配且在库级索引可见；主 PDF 与来源记录入口 | 台账状态；索引 JSON 是否最新 | 行存在且包含本次 `record.file`（主链接或新增版本链接）；同 L 指向无关文件即停 | 缺行可由事务记录和来源记录幂等追加；已有行、阅读标记不自动改写 |
-| `.zhiyue/batches/<批次>/下载状态.json` | 条目阶段（`verified`、`archived`）、L 号绑定、下载尝试与事件历史 | PDF、来源、README 是否真的写完（可能滞后） | `literature_id`、`file` 与事务记录和来源记录一致；`archived` 才表示台账已确认 | 状态可依据归档物回填；尝试和事件历史不可重建 |
+| 库数据库的 `download_items` 表 | 条目阶段（`verified`、`archived`）、L 号绑定、下载尝试与事件历史 | PDF、来源、README 是否真的写完（可能滞后） | `literature_id`、`file` 与事务记录和来源记录一致；`archived` 才表示台账已确认 | 状态可依据归档物回填；尝试和事件历史不可重建 |
 | `下载结果.md`、`待处理清单.csv` | 只是台账视图，没有独立证明力 | 任何提交阶段 | 不用于判断 | 是，`batches.write` 重建 |
 | `archive_backups/<条目>_归档事务.json` | `prepared`：编号和目标路径已预留；`committed`：PDF、来源、README、台账均已提交 | 派生索引是否最新；用户是否已阅读 | `state` 及 `record` 的编号、路径、哈希与现场逐项比对 | 否，编号预留的唯一记录；恢复后保留 |
-| `.zhiyue/catalog/*` | README 与来源记录的投影；`issues` 可暴露不一致 | 任何写入是否完成；`generated_at` 不代表提交 | 最后重建，不用来判定 | 是，`library build` 全量重建 |
+| 书目查询表与 `.zhiyue/catalog/文献总目录.csv` | README 与来源记录的投影；`issues` 可暴露不一致 | 任何写入是否完成；`generated_at` 不代表提交 | 最后重建，不用来判定 | 是，`library build` 全量重建 |
 
 库内已有相同字节但缺少 `.来源.json` 时，归档停止并提示先修复来源记录；复用已有字节不绕过来源记录检查。`archive_backups/README_*.md` 只是追加 README 前的快照，用于外部改动后的合并，不作为提交证据。
 
@@ -305,7 +305,7 @@ flowchart LR
 3. 核对或补建 `.来源.json`。`文献编号`、`当前路径` 与事务记录不一致时停止。
 4. 核对或追加 README 行。行必须包含本次 `record.file`（主链接或新增版本链接）；同 L 指向无关文件时停止。
 5. 更新批次台账及其派生视图。台账已标记 `archived` 但字段冲突时停止。
-6. 最后重建 `.zhiyue/catalog/*`；索引不作为恢复判断依据。
+6. 最后重建 书目查询表与 `.zhiyue/catalog/文献总目录.csv`；索引不作为恢复判断依据。
 
 | 现场 | 判定 | 动作 |
 | --- | --- | --- |

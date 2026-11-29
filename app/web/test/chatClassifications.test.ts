@@ -1,3 +1,5 @@
+import { seed, jobs as savedJobs } from './helpers/sqliteFixture.js';
+import { libraryDbSync } from '../src/lib/libraryDb.js';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -59,7 +61,7 @@ async function fixture(t: test.TestContext, count = 2) {
   }));
   await Promise.all(records.map((record) => writeFile(path.join(root, record.file), '%PDF-1.4\nsynthetic\n')));
   await writeFile(path.join(root, 'README.md'), '# 隔离归类测试库\n');
-  await writeFile(path.join(root, '.zhiyue/catalog/文献索引.json'), JSON.stringify({ records }));
+  seed(root, 'catalog', { records });
   let app!: App;
   let base = '';
   const open = async () => {
@@ -170,12 +172,11 @@ async function leaveUnreconciled(
   run.status = 'moving';
   run.items = run.items.map((item) => ({ ...item, status: 'pending', error: undefined }));
   await writeFile(chatFile, JSON.stringify(saved));
-  const jobsFile = path.join(f.stateDir, 'jobs.json');
-  const jobs = JSON.parse(await readFile(jobsFile, 'utf8')) as JobRecord[];
+  const jobs = savedJobs(f.root);
   const job = jobs.find(({ id }) => id === run.jobId)!;
   job.status = 'running';
   alterJob(job);
-  await writeFile(jobsFile, JSON.stringify(jobs));
+  libraryDbSync(f.root, 'jobs.save', { jobs: [job] });
 }
 
 test('十四篇确认先返回202，目标去重且只移动一次，重放和重复终态事件保持唯一回执', async (t) => {

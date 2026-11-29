@@ -1,3 +1,4 @@
+import { seed } from './helpers/sqliteFixture.js';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -45,7 +46,7 @@ async function fixture(
   for (const record of records) {
     await writeFile(path.join(root, record.file), `%PDF-1.4\n${record.literature_id}\n%%EOF`);
   }
-  await writeFile(path.join(root, '.zhiyue/catalog/文献索引.json'), JSON.stringify({ records }));
+  seed(root, 'catalog', { records });
   const app = await createApp({
     root, connectPi: false,
     translation: { mineruCommand: engine ? process.execPath : path.join(root, 'missing-mineru'), getModel, worker },

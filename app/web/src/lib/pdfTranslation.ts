@@ -11,6 +11,7 @@ import { libraryPaths } from './paths.js';
 import { downloaderScript, runCli } from './python.js';
 import { PDF_TRANSLATION_REVISION, runTranslationWorker, validTranslationOutput } from './pdfTranslationWorker.js';
 import type { TranslationModel } from './pdfTranslationWorker.js';
+import { TranslationHistory } from './translationHistory.js';
 import { PdfTranslationQueue } from './pdfTranslationQueue.js';
 import type { TranslationQueueEntry } from './pdfTranslationQueue.js';
 import {
@@ -87,13 +88,23 @@ export class PdfTranslationService {
   private readonly mineru: string;
   private readonly script = path.join(appPaths().pythonDir, 'parse_pdf_mineru.py');
   private readonly worker: typeof runTranslationWorker;
+  private readonly history: TranslationHistory;
   private readonly queue: PdfTranslationQueue;
   private hashCache?: { file: string; stamp: string; hash: string };
 
   constructor(private readonly options: PdfTranslationOptions) {
     this.mineru = options.mineruCommand || resolveMineruCommand();
     this.worker = options.worker ?? runTranslationWorker;
-    this.queue = new PdfTranslationQueue((entry, signal) => this.run(entry, signal), options.emit);
+    this.history = new TranslationHistory(options.root, options.python);
+    this.queue = new PdfTranslationQueue((entry, signal) => this.run(entry, signal), options.emit, this.history);
+  }
+
+  async restore(): Promise<void> {
+    const data = libraryPaths(this.options.root).data;
+    if (!existsSync(path.join(data, 'library.sqlite')) && !existsSync(path.join(data, 'translations'))) return;
+    const snapshot = await this.history.load();
+    this.queue.restore(snapshot);
+    for (const [item, message] of snapshot.diagnostics) console.warn('翻译历史回填', item, message);
   }
 
   private async source(id: string): Promise<string> {
@@ -270,6 +281,10 @@ export class PdfTranslationService {
   }
 
   snapshot(): PdfTranslationSnapshot {
+    if (this.history.failure) {
+      void this.history.flush().catch(() => {});
+      throw statusError(this.history.failure.message, 503);
+    }
     return { ...this.environment(), ...this.queue.snapshot() };
   }
 
@@ -312,17 +327,18 @@ export class PdfTranslationService {
     return { requestId, paperIds: unique, model, regenerate: regenerate === true };
   }
 
-  startBatch(input: unknown): PdfTranslationBatchSubmission {
+  async startBatch(input: unknown): Promise<PdfTranslationBatchSubmission> {
     const request = this.batchRequest(input);
     const replayed = this.queue.replay(request);
     if (replayed) return { batch: replayed, snapshot: this.snapshot(), replayed: true };
     const model = this.requireModel(request.model);
-    const batch = this.queue.batch(request, model.fingerprint);
+    const batch = await this.queue.batch(request, model.fingerprint);
     return { batch, snapshot: this.snapshot(), replayed: false };
   }
 
-  cancelBatch(id: string): PdfTranslationSnapshot {
+  async cancelBatch(id: string): Promise<PdfTranslationSnapshot> {
     this.queue.cancelBatch(id);
+    await this.history.flush();
     return this.snapshot();
   }
 
@@ -351,7 +367,7 @@ export class PdfTranslationService {
       if (cached) return { ...status, result: cached, updateAvailable: false, job: null };
     }
     const key = regenerate ? prefix + randomBytes(12).toString('hex') : configKey;
-    const job = this.queue.single(id, model.id, model.fingerprint, regenerate, key);
+    const job = await this.queue.single(id, model.id, model.fingerprint, regenerate, key);
     return { ...status, job };
   }
 
@@ -409,10 +425,11 @@ export class PdfTranslationService {
       const minimum = previous ? Date.parse(previous.completedAt) + 1 : 0;
       const completedAt = new Date(Math.max(Date.now(), minimum)).toISOString();
       const result: PdfTranslationResult = { key, sourceHash, model: model.id, completedAt, ...output };
-      await writeFile(path.join(resultDir, 'result.json'), JSON.stringify(result), { flag: 'wx' });
+      await writeFile(path.join(resultDir, 'result.json'), JSON.stringify({ ...result, jobId: job.id }), { flag: 'wx' });
       const currentSource = await this.source(job.paperId);
       signal.throwIfAborted();
       this.queue.update(entry, { status: 'saving', stage: '保存译本', percent: 99 });
+      await this.history.flush();
       await runCli({
         python: this.options.python, root, script: this.script, timeout: 20_000,
         args: ['publish', '--work', work, '--source', currentSource, '--source-hash', sourceHash,
@@ -436,6 +453,7 @@ export class PdfTranslationService {
   async cancel(id: string, jobId: unknown): Promise<PdfTranslationStatus> {
     if (typeof jobId !== 'string') throw statusError('翻译任务编号无效。', 400);
     this.queue.cancel(id, jobId);
+    await this.history.flush();
     return this.status(id);
   }
 

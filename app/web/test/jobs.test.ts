@@ -1,3 +1,5 @@
+import { seed, jobs as savedJobs, fixtureScript } from './helpers/sqliteFixture.js';
+import { libraryDbSync } from '../src/lib/libraryDb.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath } from 'node:fs/promises';
@@ -32,14 +34,17 @@ const fs = require('node:fs'); const path = require('node:path');
 const args = process.argv.slice(2); const root = args[1]; const command = args[2];
 const batch = args[args.indexOf('--batch') + 1];
 fs.appendFileSync(path.join(root, 'calls.jsonl'), JSON.stringify({command,args})+'\\n');
+const python=${JSON.stringify(resolvePython())}, fixture=${JSON.stringify(fixtureScript)};
+const save=(state)=>require('node:child_process').execFileSync(python,[fixture,root,'batch'],{input:JSON.stringify(state)});
 if(command === 'import') {
- const entries = JSON.parse(fs.readFileSync(args[3], 'utf8')).map(e=>({...e,status:'pending'}));
- const dir=path.join(root,'.zhiyue','batches',batch); fs.mkdirSync(dir,{recursive:true});
- fs.writeFileSync(path.join(dir,'下载状态.json'), JSON.stringify({batch_id:batch,entries,scope_note:'fixture'}));
+ const entries=JSON.parse(fs.readFileSync(args[3],'utf8')).map((e,i)=>({...e,item_id:'I'+i,status:'pending'}));
+ const dir=path.join(root,'.zhiyue','batches',batch);fs.mkdirSync(dir,{recursive:true});
+ const state={batch_id:batch,entries,counts:{pending:entries.length},scope_note:'fixture'};
+ fs.writeFileSync(path.join(dir,'fixture-input.json'),JSON.stringify(state));save(state);
 }
 if(command === 'download') {
- const file=path.join(root,'.zhiyue','batches',batch,'下载状态.json'); const state=JSON.parse(fs.readFileSync(file));
- state.entries.forEach(e=>e.status='needs_review'); fs.writeFileSync(file, JSON.stringify(state));
+ const state=JSON.parse(fs.readFileSync(path.join(root,'.zhiyue','batches',batch,'fixture-input.json')));
+ state.entries.forEach(e=>e.status='needs_review');state.counts={needs_review:state.entries.length};save(state);
 }
 process.stdout.write('Authorization: Bea');
 setTimeout(()=>{process.stdout.write('rer secret-value\\nhttps://example.test/a?api_key=secret-query\\n');},5);
@@ -122,7 +127,7 @@ test('action allowlist, explicit IEEE submission, refresh and restart recovery',
   await manager.refreshCatalog(); await manager.queue;
   assert.equal((await calls()).at(-1)!.command, 'catalog');
   assert.equal((await manager.listBatches())[0]!.counts.needs_review, 1);
-  await writeFile(path.join(stateDir, 'jobs.json'), JSON.stringify([{ id: 'old', status: 'running', log: '', steps: [] }]));
+  libraryDbSync(root, 'jobs.save', { jobs: [{ ...manager.listJobs()[0], id: 'old', status: 'running', steps: [] }] });
   const restarted = new JobManager({ root, stateDir }); await restarted.ready;
   assert.equal(requiredJob(restarted, 'old').status, 'failed'); assert.match(requiredJob(restarted, 'old').error ?? '', /中断/);
   assert.throws(() => new JobManager({ root, stateDir: path.dirname(root) }));
@@ -167,7 +172,7 @@ process.exitCode=2;
   assert.ok(notifications.length < 100, '逐行输出不能逐行发送累计日志全文');
   assert.equal(notifications.at(-1)?.job.status, 'failed');
   assert.equal(notifications.at(-1)?.job.log, result.log);
-  assert.equal(JSON.parse(await readFile(path.join(stateDir, 'jobs.json'), 'utf8'))[0].status, 'failed');
+  assert.equal(savedJobs(root)[0].status, 'failed');
   const missing = new JobManager({ root, stateDir, python: path.join(root, 'nonexistent-python'), downloader: path.join(root, 'fixture/run.py') });
   const failed = await missing.refreshCatalog(); await missing.queue;
   assert.equal(requiredJob(missing, failed.id).status, 'failed');
@@ -216,11 +221,10 @@ test('collect uses only the batch IEEE output and refuses caller paths, mismatch
   const call = (await calls()).at(-1)!;
   assert.equal(call.command, 'collect');
   assert.deepEqual(call.args.slice(3), ['--batch', job.batch as string, '--directory', await realpath(directory)]);
-  const ledger = path.join(root, '.zhiyue', 'batches', job.batch as string, '下载状态.json');
-  const state = JSON.parse(await readFile(ledger, 'utf8'));
-  await writeFile(ledger, JSON.stringify({ ...state, batch_id: 'another_batch' }));
+  const state = libraryDbSync<Record<string, unknown>>(root, 'batches.read', { id: job.batch });
+  seed(root, 'mismatch', { id: job.batch, state: { ...state, batch_id: 'another_batch' } });
   await assert.rejects(manager.startAction({ batch: job.batch as string, action: 'collect' }));
-  await writeFile(ledger, JSON.stringify(state));
+  seed(root, 'batch', state);
   const outside = await mkdtemp(path.join(os.tmpdir(), 'literature-collect-outside-'));
   t.after(() => rm(outside, { recursive: true, force: true }));
   await rm(directory, { recursive: true });
@@ -329,12 +333,9 @@ test('local PDF batch import reuses the batch pipeline and skips duplicates', as
   await writeFile(third, '%PDF-1.7\nthird import fixture');
   const digest = createHash('sha256').update(await readFile(second)).digest('hex');
   await mkdir(path.join(root, '.zhiyue/catalog'), { recursive: true });
-  await writeFile(
-    path.join(root, '.zhiyue/catalog/文献索引.json'),
-    JSON.stringify({
+  seed(root, 'catalog', {
       records: [{ literature_id: 'L009', title: '已归档论文', sha256: digest, file_exists: true }],
-    }),
-  );
+    });
   const mixed = await manager.startLocalImports({
     uploads: [
       { uploadPath: second, title: '重复论文' },
@@ -401,7 +402,7 @@ await restarted.close();
   });
   assert.equal(result.code, 0, JSON.stringify(result));
   assert.deepEqual((await calls()).map(c => c.command), ['import', 'download']);
-  const saved = JSON.parse(await readFile(path.join(stateDir, 'jobs.json'), 'utf8'));
+  const saved = savedJobs(root);
   assert.equal(saved.length, 2); assert.ok(saved.every((j: { status: string }) => j.status === 'failed'));
 });
 
@@ -450,7 +451,7 @@ console.log(JSON.stringify({
       assert.equal(job.moveResult?.repair, repair ? '.zhiyue/tmp/paper_moves/synthetic.json' : undefined);
       assert.deepEqual((await calls()).map(({ command }) => command), ['move-papers']);
       await assert.rejects(readFile(path.join(stateDir, `${job.id}_moves.json`)), { code: 'ENOENT' });
-      const saved = JSON.parse(await readFile(path.join(stateDir, 'jobs.json'), 'utf8')) as JobRecord[];
+      const saved = savedJobs(root) as JobRecord[];
       assert.deepEqual(saved[0]?.moveResult, job.moveResult);
       assert.deepEqual(saved[0]?.classification, classification);
       assert.equal(saved[0]?.steps[0]?.status, 'completed');

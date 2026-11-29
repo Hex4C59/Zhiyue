@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from common import *
+import batches, library_db, library_records
 import categories,library,moves
 
 PDF='papers/08_SER/01_资源/paper.pdf'
@@ -30,22 +31,25 @@ class MoveTests(unittest.TestCase):
   self.put('README.md',README.format(pdf=PDF,source=SOURCE))
   self.put('notes/L001_笔记.md',f'> 原文：`{PDF}`\n')
   self.put('outputs/汇报.md',f'见 {PDF}\n')
-  self.put('.zhiyue/batches/b1/下载状态.json',json.dumps({'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[
+  self.save_batch({'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[
    {'item_id':'I0001','seq':1,'doi':'','title':'Paper','authors':['Alice'],'year':'2024','venue':'待核实',
     'literature_id':'L001','status':'archived','format':'PDF','version':'待核实','document_type':'full_article',
-    'file':PDF,'source_record':SOURCE,'pages':2,'sha256':'a'*64,'candidates':[],'attempts':[],'events':[]}]},ensure_ascii=False))
+    'file':PDF,'source_record':SOURCE,'pages':2,'sha256':'a'*64,'candidates':[],'attempts':[],'events':[]}]})
   self.put('.zhiyue/tmp/20261101/archive_backups/I0001_归档事务.json',json.dumps({'state':'committed','record':{
    'literature_id':'L001','file':PDF,'source_record':SOURCE,'versions':[]}},ensure_ascii=False))
   self.put(TARGET+'/.keep','')
   library.build(self.root,False)
-  catalog=json.loads(self.read('.zhiyue/catalog/文献索引.json'))
+  catalog=library.stored(self.root)
   catalog['records'][0]['sha256']='b'*64;catalog['records'][0]['bytes']=17
-  save(self.root/'.zhiyue/catalog/文献索引.json',catalog)
+  library.publish(self.root,catalog)
+ def save_batch(self,state):
+  directory=batches.batch_dir(self.root,state['batch_id']);directory.mkdir(parents=True,exist_ok=True)
+  batches.write(self.root,directory,state)
  def tearDown(self):self.tmp.cleanup()
  def put(self,name,text=''):
   path=self.root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text,encoding='utf-8');return path
  def read(self,name):return (self.root/name).read_text('utf-8-sig')
- def catalog(self):return json.loads(self.read('.zhiyue/catalog/文献索引.json'))
+ def catalog(self):return library.stored(self.root)
 
  def add_paper(self,paper_id,pdf):
   self.put(pdf,f'%PDF-1.4\n{paper_id}')
@@ -117,7 +121,7 @@ class MoveTests(unittest.TestCase):
   self.assertEqual(source['文件名'],'paper.pdf')
   self.assertIn(f'{TARGET}/paper.pdf',self.read('notes/L001_笔记.md'))
   self.assertIn(f'{TARGET}/paper.pdf',self.read('outputs/汇报.md'))
-  ledger=json.loads(self.read('.zhiyue/batches/b1/下载状态.json'))
+  ledger=batches.read(self.root,'b1')[1]
   self.assertEqual(ledger['category'],'papers/08_SER')
   self.assertEqual(ledger['entries'][0]['file'],f'{TARGET}/paper.pdf')
   self.assertEqual(ledger['entries'][0]['source_record'],f'{TARGET}/paper.来源.json')
@@ -202,16 +206,15 @@ class MoveTests(unittest.TestCase):
   library.build(self.root,False)
   encoded=urllib.parse.quote(pdf2,safe='/')
   self.put('notes/两篇.md',f'{PDF}\n{encoded}\n{pdf2}.bak\n')
-  ledger_path='.zhiyue/batches/b1/下载状态.json'
-  ledger=json.loads(self.read(ledger_path));ledger['entries'].append({'file':pdf2,'source_record':source2})
-  save(self.root/ledger_path,ledger)
+  ledger=batches.read(self.root,'b1')[1];ledger['entries'].append({'item_id':'I0002','seq':2,'status':'archived','title':'Second','file':pdf2,'source_record':source2})
+  self.save_batch(ledger)
   receipt_path='.zhiyue/tmp/20261101/archive_backups/I0001_归档事务.json'
   receipt=json.loads(self.read(receipt_path));receipt['record']['versions']=[{'file':PDF_V2,'source_record':SOURCE_V2}]
   save(self.root/receipt_path,receipt)
   request=self.request((' l001 ',target1),('L002',target2),('L001',target1))
   with patch.object(library,'build',wraps=library.build) as build:
    result=categories.move_papers(self.root,request)
-   build.assert_called_once_with(self.root.resolve(),False)
+   build.assert_called_once_with(self.root.resolve(),False,write=False)
   self.assertEqual(result,{'items':[
    {'paperId':'L001','category':target1,'status':'moved','otherLocations':[outside,outside_source]},
    {'paperId':'L002','category':target2,'status':'moved'}]})
@@ -227,7 +230,7 @@ class MoveTests(unittest.TestCase):
    self.assertIn(f'{target}/paper.pdf',self.read('README.md'))
    self.assertEqual(json.loads(self.read(f'{target}/paper.来源.json'))['当前路径'],f'{target}/paper.pdf')
   self.assertEqual(json.loads(self.read(f'{target1}/paper_v2.来源.json'))['当前路径'],f'{target1}/paper_v2.pdf')
-  ledger=json.loads(self.read(ledger_path))
+  ledger=batches.read(self.root,'b1')[1]
   self.assertEqual(ledger['category'],'papers/08_SER')
   self.assertEqual([(item['file'],item['source_record']) for item in ledger['entries']],
                    [(final_pairs[0][1],final_pairs[1][1]),(final_pairs[4][1],final_pairs[5][1])])
@@ -396,7 +399,7 @@ class MoveTests(unittest.TestCase):
   result=categories.move_papers(self.root,self.request(('L001',TARGET),('L002',TARGET)))
   self.assertEqual([item['status'] for item in result['items']],['unchanged','moved'])
   self.assertNotIn('repair',result)
-  ledger=json.loads(self.read('.zhiyue/batches/b1/下载状态.json'))
+  ledger=batches.read(self.root,'b1')[1]
   self.assertEqual(ledger['entries'][0]['file'],f'{TARGET}/paper.pdf')
   self.assertEqual(self.journals(),[])
 
@@ -427,7 +430,8 @@ class MoveTests(unittest.TestCase):
   self.assertEqual(proc.returncode,0,proc.stderr)
   self.assertEqual([item['status'] for item in json.loads(proc.stdout)['items']],['moved','blocked'])
   save(path,self.request(('L001','papers/08_SER/01_资源')))
-  self.put('.zhiyue/batches/b1/下载状态.json','{')
+  with library_db.transaction(self.root) as db:
+   db.execute("UPDATE download_batches SET details='{' WHERE id='b1'")
   proc=subprocess.run(command,capture_output=True,text=True,encoding='utf-8',env=env)
   self.assertEqual(proc.returncode,0,proc.stderr)
   result=json.loads(proc.stdout)

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createReadStream, existsSync, mkdirSync, realpathSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { readFile, writeFile, readdir, realpath, lstat, open, stat, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,7 +7,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { downloaderScript, resolvePython } from './python.js';
 import { libraryPaths } from './paths.js';
 import { statusError } from './errors.js';
-import { SnapshotWriter } from './snapshotWriter.js';
+import { libraryDb, libraryDbSync } from './libraryDb.js';
 import type { Library } from './library.js';
 
 export type JobStatus = 'queued' | 'running' | 'completed' | 'partial' | 'failed';
@@ -214,11 +214,8 @@ export class JobManager {
   persistence: Promise<unknown>;
   ready: Promise<unknown>;
   closing?: Promise<void>;
-  private readonly snapshots: SnapshotWriter;
+  private readonly dirty = new Set<JobRecord>();
   private readonly logTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly summaries = new Map<string, {
-    mtimeMs: number; ctimeMs: number; size: number; value: BatchSummary;
-  }>();
 
   constructor({ root, stateDir, emit = () => {}, python, downloader = downloaderScript, library = null }: JobManagerOptions) {
     const rootPath = path.resolve(root);
@@ -244,13 +241,7 @@ export class JobManager {
     this.children = new Set();
     this.queue = Promise.resolve();
     this.persistence = Promise.resolve();
-    this.snapshots = new SnapshotWriter(path.join(this.stateDir, 'jobs.json'), () => this.jobs);
-    try {
-      const saved = JSON.parse(readFileSync(path.join(this.stateDir, 'jobs.json'), 'utf8').replace(/^\uFEFF/, '')) as unknown;
-      this.jobs = Array.isArray(saved) ? saved as JobRecord[] : (saved as { jobs?: JobRecord[] }).jobs ?? [];
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
+    this.jobs = libraryDbSync<JobRecord[]>(this.root, 'jobs.read');
     let recovered = false;
     for (const job of this.jobs) {
       job.log = redact(job.log ?? '').slice(-LOG_LIMIT);
@@ -258,6 +249,7 @@ export class JobManager {
         job.status = 'failed';
         job.error = '进程重启，任务已中断；请检查批次后手动续跑';
         job.updatedAt = stamp();
+        this.dirty.add(job);
         recovered = true;
       }
     }
@@ -327,12 +319,21 @@ export class JobManager {
   }
 
   _save(): Promise<void> {
-    const operation = this.snapshots.save();
+    const changed = [...this.dirty];
+    this.dirty.clear();
+    const jobs = changed.map(job => clone(job));
+    const operation = this.persistence.then(async () => {
+      if (jobs.length) await libraryDb(this.root, 'jobs.save', { jobs });
+    }).catch(error => {
+      for (const job of changed) if (this.jobs.includes(job)) this.dirty.add(job);
+      throw error;
+    });
     this.persistence = operation.catch(() => {});
     return operation;
   }
 
   _notify(job: JobRecord): void {
+    this.dirty.add(job);
     const timer = this.logTimers.get(job.id);
     if (timer !== undefined) clearTimeout(timer);
     this.logTimers.delete(job.id);
@@ -359,9 +360,9 @@ export class JobManager {
     if (!validBatch(batch)) throw fail('批次名称无效');
     const directory = await realpath(path.join(libraryPaths(this.root).batches, batch));
     if (!inside(libraryPaths(this.root).batches, directory) || !inside(this.root, directory)) throw fail('批次目录逃逸');
-    const file = await realpath(path.join(directory, '下载状态.json'));
-    if (!inside(directory, file)) throw fail('批次状态文件逃逸');
-    return file;
+    const state = await libraryDb<{ batch_id: string }>(this.root, 'batches.read', { id: batch });
+    if (state.batch_id !== batch) throw fail('批次记录编号不一致');
+    return directory;
   }
 
   // Validate every existing ancestor, including junctions, without creating a directory.
@@ -396,54 +397,19 @@ export class JobManager {
   }
 
   async _collectDirectory(batch: string): Promise<string> {
-    const state = JSON.parse((await readFile(await this._batchPath(batch), 'utf8')).replace(/^\uFEFF/, '')) as {
-      batch_id?: unknown;
-    };
-    // providers/ieee.py writes to root/.zhiyue/tmp/state['batch_id']/instsci.
-    // Refuse a mismatched ledger instead of collecting another batch's files.
-    if (state.batch_id !== batch) throw fail('批次记录编号不一致，不能收集其他批次的输出');
+    await this._batchPath(batch);
     return this._projectDirectory(`.zhiyue/tmp/${batch}/instsci`, true);
   }
 
   async _summary(batch: string): Promise<BatchSummary> {
-    // 即使缓存命中，也重新校验真实台账路径，不能绕过目录和链接边界。
-    const file = await this._batchPath(batch);
-    try {
-      const info = await stat(file);
-      const cached = this.summaries.get(file);
-      if (cached && cached.mtimeMs === info.mtimeMs && cached.ctimeMs === info.ctimeMs && cached.size === info.size) {
-        return { ...clone(cached.value), batch };
-      }
-      const state = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) as {
-        entries?: unknown; 条目?: unknown; scope_note?: unknown;
-      };
-      const entries = Array.isArray(state.entries)
-        ? state.entries as Array<Record<string, unknown>>
-        : Array.isArray(state.条目) ? state.条目 as Array<Record<string, unknown>> : [];
-      const counts: Record<string, number> = {};
-      for (const entry of entries) {
-        const status = String(entry.status ?? entry.状态 ?? 'unknown');
-        counts[status] = (counts[status] ?? 0) + 1;
-      }
-      const value = { batch, entries: entries.length, counts, scope_note: String(state.scope_note ?? '') };
-      this.summaries.set(file, { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, value: clone(value) });
-      return value;
-    } catch (error) {
-      this.summaries.delete(file);
-      throw error;
-    }
+    const record = (await this.listBatches()).find(row => row.batch === batch);
+    if (!record) throw fail('批次不存在');
+    return record;
   }
 
   async _catalogByDigest(): Promise<Map<string, Record<string, unknown>>> {
     const byDigest = new Map<string, Record<string, unknown>>();
-    let data: { records?: Array<Record<string, unknown>> };
-    try {
-      const catalogFile = path.join(libraryPaths(this.root).catalog, '文献索引.json');
-      data = JSON.parse((await readFile(catalogFile, 'utf8')).replace(/^\uFEFF/, '')) as typeof data;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return byDigest;
-      throw error;
-    }
+    const data = await libraryDb<{ records?: Array<Record<string, unknown>> }>(this.root, 'catalog.read');
     for (const record of data.records ?? []) {
       if (!record.sha256 || record.file_exists === false) continue;
       const key = String(record.sha256).toLowerCase();
@@ -453,25 +419,7 @@ export class JobManager {
   }
 
   async listBatches(): Promise<BatchSummary[]> {
-    const result: BatchSummary[] = [];
-    const dirs = await readdir(libraryPaths(this.root).batches, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    });
-    const batches = dirs.filter((dir) => dir.isDirectory() && validBatch(dir.name));
-    const present = new Set(batches.map((dir) => dir.name));
-    for (const [file, cached] of this.summaries) if (!present.has(cached.value.batch)) this.summaries.delete(file);
-    let cursor = 0;
-    await Promise.all(Array.from({ length: Math.min(4, batches.length) }, async () => {
-      while (cursor < batches.length) {
-        const batch = batches[cursor++]!;
-        try { result.push(await this._summary(batch.name)); }
-        catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-      }
-    }));
-    return result.sort((a, b) => b.batch.localeCompare(a.batch));
+    return libraryDb<BatchSummary[]>(this.root, 'batches.list');
   }
 
   async _run(job: JobRecord, command: string, args: string[] = [], onOutput?: (output: string) => void): Promise<void> {
@@ -562,9 +510,11 @@ export class JobManager {
       ...(classification ? { classification } : {}),
     };
     this.jobs.push(job);
+    this.dirty.add(job);
     try { await this._save(); }
     catch (error) {
       // 尚未可靠受理的任务不能留在查询结果中，后续快照也不能把它保存成永久排队。
+      this.dirty.delete(job);
       this.jobs = this.jobs.filter((item) => item !== job);
       throw error;
     }

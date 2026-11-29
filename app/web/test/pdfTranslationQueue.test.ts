@@ -25,7 +25,7 @@ test('千篇任务只发送一次成员清单，进度事件修订连续', async
   }, (event) => events.push(event));
   t.after(() => queue.close());
   const paperIds = Array.from({ length: 1000 }, (_, index) => `L${index + 1}`);
-  queue.batch({ ...request, paperIds }, 'fingerprint');
+  await queue.batch({ ...request, paperIds }, 'fingerprint');
   const admission = events[0]!;
   assert.ok(admission.type === 'pdfTranslationQueue' && 'batch' in admission);
   assert.deepEqual(admission.jobs.map((job) => job.queuePosition), paperIds.map((_, index) => index + 1));
@@ -56,7 +56,7 @@ test('保存时取消批次保留成品，另一个执行名额可继续处理�
     queue.update(entry, { status: 'completed', stage: '翻译完成', percent: 100 });
   }, () => {});
   t.after(() => queue.close());
-  const batch = queue.batch(request, 'fingerprint');
+  const batch = await queue.batch(request, 'fingerprint');
   await until(() => !!savingSignal);
   queue.cancelBatch(batch.id);
   queue.cancelBatch(batch.id);
@@ -65,7 +65,7 @@ test('保存时取消批次保留成品，另一个执行名额可继续处理�
   assert.equal(waiting.status, 'cancelling');
   assert.equal(waiting.counts.cancelled, 1);
   assert.throws(() => queue.cancel('L001', batch.jobIds[0]!), /没有可取消/);
-  queue.single('L004', request.model, 'fingerprint', false, '0'.repeat(64));
+  await queue.single('L004', request.model, 'fingerprint', false, '0'.repeat(64));
   await until(() => queue.forPaper('L004')?.status === 'completed');
   assert.deepEqual(calls, ['L001', 'L002', 'L004']);
   assert.equal(queue.forPaper('L001')?.status, 'saving');
@@ -87,7 +87,7 @@ test('关闭时先停止派发并取消排队项，等待当前请求清理，�
     await cleanup.promise;
     currentSignal.throwIfAborted();
   }, () => {});
-  const batch = queue.batch(request, 'fingerprint');
+  const batch = await queue.batch(request, 'fingerprint');
   await until(() => signals.length === 2);
   let ended = false;
   const closing = queue.close().then(() => { ended = true; });
@@ -99,7 +99,7 @@ test('关闭时先停止派发并取消排队项，等待当前请求清理，�
   await closing;
   assert.deepEqual(calls, ['L001', 'L002']);
   assert.equal(queue.snapshot().batches[0]?.counts.cancelled, 3);
-  assert.throws(() => queue.single('L004', request.model, 'fingerprint', false, '0'.repeat(64)), /正在关闭/);
+  await assert.rejects(queue.single('L004', request.model, 'fingerprint', false, '0'.repeat(64)), /正在关闭/);
   assert.equal(queue.snapshot().jobs.find(({ id }) => id === batch.jobIds[0])?.status, 'cancelled');
 });
 

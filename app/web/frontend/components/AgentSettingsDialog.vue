@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, ref } from 'vue';
+import { computed, inject, nextTick, onMounted, ref } from 'vue';
+import type { ManagedSkill, SkillAction, SkillManagementRequest, SkillSettings } from '../../shared/skills';
+import ConfirmDialog from './ConfirmDialog.vue';
 import { json } from '../lib/content';
 import Icon from './Icon.vue';
 import ModelPicker from './ModelPicker.vue';
@@ -22,10 +24,7 @@ interface SettingsInfo {
   providers: ProviderInfo[];
   thinking?: { level?: string; available?: string[] };
   compaction?: { enabled?: boolean; reserveTokens?: number; keepRecentTokens?: number };
-  skills?: {
-    items?: Array<{ name: string; description: string }>;
-    diagnostics?: string[];
-  };
+  skills?: SkillSettings;
 }
 
 const workspace = inject('workspace') as WorkspaceApi;
@@ -53,7 +52,13 @@ const error = ref('');
 const modelError = ref('');
 const skillsOpen = ref(false);
 const skillsError = ref('');
+const skillsTrashPath = ref('');
+const skillsToggle = ref<HTMLButtonElement | null>(null);
+const uninstallTarget = ref<ManagedSkill | null>(null);
+let uninstallButton: HTMLElement | null = null;
 const skills = computed(() => info.value.skills?.items ?? []);
+const enabledSkills = computed(() => info.value.skills?.count ?? 0);
+const disabledSkills = computed(() => skills.value.filter((skill) => !skill.enabled).length);
 const skillDiagnostics = computed(() => info.value.skills?.diagnostics ?? []);
 const modelOptions = computed(() => workspace.models.value);
 const defaultModel = computed(() => modelOptions.value.some(({ id }) => id === info.value.defaultModel)
@@ -232,13 +237,50 @@ async function reloadSkills(): Promise<void> {
   try {
     apply(await workspace.api<SettingsInfo>('/api/agents/pi/skills/reload', json('POST', {})));
     await workspace.loadCommands();
-    workspace.toast(`已加载 ${skills.value.length} 个技能。`);
+    workspace.toast(`已加载 ${enabledSkills.value} 个技能。`);
   } catch (err) {
     skillsError.value = (err as Error).message || '无法扫描技能。';
   } finally {
     busy.value = '';
   }
 }
+function confirmUninstall(skill: ManagedSkill, event: MouseEvent): void {
+  if (busy.value || skill.bundled || skill.conflicted) return;
+  uninstallButton = event.currentTarget as HTMLElement;
+  uninstallTarget.value = skill;
+}
+
+async function closeUninstall(): Promise<void> {
+  const button = uninstallButton;
+  uninstallTarget.value = null;
+  uninstallButton = null;
+  await nextTick();
+  if (button?.isConnected) button.focus();
+  else skillsToggle.value?.focus();
+}
+
+async function manageSkill(skill: ManagedSkill, action: SkillAction): Promise<void> {
+  if (busy.value || skill.bundled || skill.conflicted) return;
+  busy.value = 'manage-skill';
+  skillsError.value = '';
+  skillsTrashPath.value = '';
+  const input: SkillManagementRequest = { action, directory: skill.directory, revision: skill.revision };
+  try {
+    const result = await workspace.api<{ settings: SettingsInfo; trashPath?: string }>(
+      '/api/agents/pi/skills/manage', json('POST', input),
+    );
+    apply(result.settings);
+    skillsTrashPath.value = result.trashPath ?? '';
+    await workspace.loadCommands();
+    if (action !== 'uninstall') workspace.toast(action === 'disable' ? '技能已停用。' : '技能已启用。');
+  } catch (err) {
+    skillsError.value = (err as Error).message || '无法管理技能。';
+  } finally {
+    busy.value = '';
+    if (action === 'uninstall') await closeUninstall();
+  }
+}
+
 async function reload(): Promise<void> {
   if (busy.value) return;
   busy.value = 'reload';
@@ -356,10 +398,11 @@ async function reload(): Promise<void> {
           <section class="settings-section" aria-label="技能">
             <div class="settings-skills-head">
               <button
-                type="button" class="button settings-skills-toggle" :aria-expanded="skillsOpen"
+                ref="skillsToggle" type="button" class="button settings-skills-toggle" :aria-expanded="skillsOpen"
                 aria-controls="settings-skills-panel" @click="skillsOpen = !skillsOpen"
               >
-                <span>技能</span><span class="muted">{{ skills.length }} 个</span>
+                <span>技能</span><span class="muted">{{ enabledSkills }} 个启用</span>
+                <span v-if="disabledSkills" class="muted">{{ disabledSkills }} 个停用</span>
                 <span v-if="skillDiagnostics.length" class="settings-skills-notice">
                   {{ skillDiagnostics.length }} 条扫描提示
                 </span>
@@ -373,10 +416,27 @@ async function reload(): Promise<void> {
             </div>
             <div v-show="skillsOpen" id="settings-skills-panel" class="settings-skills-panel">
               <ul v-if="skills.length" class="settings-skills">
-                <li v-for="skill in skills" :key="skill.name">
+                <li v-for="skill in skills" :key="`${skill.directory}:${skill.conflicted ? skill.enabled : ''}`">
                   <details name="settings-skill-description">
-                    <summary><span>{{ skill.name }}</span><Icon name="chevron" /></summary>
+                    <summary>
+                      <span>{{ skill.name }}</span>
+                      <span v-if="!skill.enabled" class="settings-skill-status">已停用</span>
+                      <Icon name="chevron" />
+                    </summary>
                     <p>{{ skill.description }}</p>
+                    <p v-if="skill.bundled">随包技能</p>
+                    <p v-else-if="skill.conflicted">请解决重名后重新扫描。</p>
+                    <div v-else class="settings-skill-actions">
+                      <span class="settings-skill-status">{{ skill.enabled ? '已启用' : '已停用' }}</span>
+                      <button
+                        type="button" class="button subtle" :aria-disabled="!!busy"
+                        @click="manageSkill(skill, skill.enabled ? 'disable' : 'enable')"
+                      >{{ skill.enabled ? '停用' : '启用' }}</button>
+                      <button
+                        type="button" class="button subtle" :aria-disabled="!!busy"
+                        @click="confirmUninstall(skill, $event)"
+                      >卸载</button>
+                    </div>
                   </details>
                 </li>
               </ul>
@@ -389,6 +449,9 @@ async function reload(): Promise<void> {
               </details>
             </div>
             <p v-if="skillsError" class="settings-error" role="alert">{{ skillsError }}</p>
+            <p v-if="skillsTrashPath" class="settings-hint settings-skill-trash" role="status">
+              技能已移到文献库回收站。<br /><code>{{ skillsTrashPath }}</code>
+            </p>
           </section>
           <section class="settings-section">
             <label class="settings-label" for="settings-provider">API 密钥</label>
@@ -450,4 +513,9 @@ async function reload(): Promise<void> {
       </footer>
     </div>
   </dialog>
+  <ConfirmDialog
+    v-if="uninstallTarget" title="卸载技能" confirm-label="卸载" danger :busy="busy === 'manage-skill'"
+    :message="`将「${uninstallTarget.name}」及其附属文件移到文献库回收站？`"
+    @confirm="manageSkill(uninstallTarget, 'uninstall')" @cancel="closeUninstall"
+  />
 </template>

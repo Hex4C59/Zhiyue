@@ -13,6 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import CliError, meta, save, sha256
 import categories
+import library_db, library_records
 import library
 
 
@@ -68,8 +69,7 @@ class CategoryDeleteTests(unittest.TestCase):
         }
         directories = {path.relative_to(target).as_posix() for path in target.rglob('*') if path.is_dir()}
         before = library.read(self.root)
-        catalog = meta(self.root) / 'catalog/文献索引.json'
-        catalog_bytes = catalog.read_bytes()
+        catalog_before = library.stored(self.root)
         readme = (self.root / 'README.md').read_bytes()
         result = self.delete()
         trash = self.root / result['trashed']
@@ -80,7 +80,7 @@ class CategoryDeleteTests(unittest.TestCase):
         }, original)
         self.assertEqual({path.relative_to(trash).as_posix() for path in trash.rglob('*') if path.is_dir()}, directories)
         self.assertTrue((self.root / 'papers/01_现有分类/paper.pdf').is_file())
-        self.assertEqual(catalog.read_bytes(), catalog_bytes)
+        self.assertEqual(library.stored(self.root), catalog_before)
         self.assertEqual(library.build(self.root, False)['records'], before['records'])
         self.assertEqual((self.root / 'README.md').read_bytes(), readme)
 
@@ -135,7 +135,7 @@ class CategoryDeleteTests(unittest.TestCase):
                         else:
                             version = {field: path.relative_to(self.root).as_posix()}
                             record['versions'] = [version if location == 'version' else {'versions': [version]}]
-                        save(meta(self.root) / 'catalog/文献索引.json', referenced)
+                        library.publish(self.root, referenced)
                         with self.assertRaisesRegex(CliError, '仍被文献 L001 引用') as raised:
                             self.delete()
                         self.assertEqual(raised.exception.exit_code, 4)
@@ -150,17 +150,16 @@ class CategoryDeleteTests(unittest.TestCase):
             '文献编号': 'L001', '题名': 'Synthetic version', '文件名': api.name,
         }))
         hashes = (sha256(api), sha256(source))
-        catalog = meta(self.root) / 'catalog/文献索引.json'
-        save(catalog, {'records': []})
-        original = catalog.read_bytes()
+        library.publish(self.root, {'records': [], 'issues': []})
+        original = library.stored(self.root)
         readme = self.root / 'README.md'
-        newer = catalog.stat().st_mtime + 2
+        newer = readme.stat().st_mtime + 2
         os.utime(readme, (newer, newer))
         with self.assertRaisesRegex(CliError, '仍被文献 L001 引用') as raised:
             self.delete()
         self.assertEqual(raised.exception.exit_code, 4)
         self.assertEqual((sha256(api), sha256(source)), hashes)
-        self.assertEqual(catalog.read_bytes(), original)
+        self.assertEqual(library.stored(self.root), original)
         self.assertFalse((meta(self.root) / 'trash/categories').exists())
 
     def test_delete_rejects_equivalent_and_stale_index_paths(self):
@@ -171,13 +170,13 @@ class CategoryDeleteTests(unittest.TestCase):
         for path in paths:
             with self.subTest(path=path):
                 catalog['records'][0]['versions'] = [{'file': path}]
-                save(meta(self.root) / 'catalog/文献索引.json', catalog)
+                library.publish(self.root, catalog)
                 with self.assertRaisesRegex(CliError, 'L001'):
                     self.delete()
         catalog['records'][0]['versions'] = [{'file': f'{self.target}/version.json'}]
-        save(meta(self.root) / 'catalog/文献索引.json', catalog)
+        library.publish(self.root, catalog)
         readme = self.root / 'README.md'
-        newer = (meta(self.root) / 'catalog/文献索引.json').stat().st_mtime + 2
+        newer = readme.stat().st_mtime + 2
         os.utime(readme, (newer, newer))
         with self.assertRaisesRegex(CliError, 'L001'):
             self.delete()
@@ -189,7 +188,8 @@ class CategoryDeleteTests(unittest.TestCase):
         actual = self.root / 'papers/02_实际目录'
         actual.mkdir()
         (actual / 'README.md').write_text('保留', encoding='utf-8')
-        save(meta(self.root) / 'batches/actual-batch/下载状态.json', {
+        with library_db.transaction(self.root) as db:
+            library_records.batch_save(db, {
             'schema_version': 1, 'batch_id': 'actual-batch',
             'category': 'papers/02_实际目录', 'entries': [],
         })
@@ -212,7 +212,8 @@ class CategoryDeleteTests(unittest.TestCase):
         report = self.put(f'{self.target}/README.md', '历史资料')
         api = self.put(f'{self.target}/history.API.xml', '<full-text>合成全文</full-text>')
         original = sha256(api)
-        save(meta(self.root) / 'batches/active-batch/下载状态.json', {
+        with library_db.transaction(self.root) as db:
+            library_records.batch_save(db, {
             'schema_version': 1, 'batch_id': 'active-batch', 'category': self.target, 'entries': [],
         })
         with self.assertRaisesRegex(CliError, 'active-batch'):

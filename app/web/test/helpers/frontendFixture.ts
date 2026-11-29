@@ -282,7 +282,10 @@ export async function fixture(
     compaction: { enabled: true, reserveTokens: 20000, keepRecentTokens: 30000 },
     skills: {
       count: 1,
-      items: [{ name: 'paper-reading', description: '判断论文是否值得精读。' }],
+      items: [{
+        directory: 'paper-reading', name: 'paper-reading', description: '判断论文是否值得精读。',
+        enabled: true, bundled: true, conflicted: false, revision: 'a'.repeat(64),
+      }],
       diagnostics: [] as string[],
     },
   };
@@ -474,7 +477,21 @@ export async function fixture(
       Object.assign(piSettings.compaction, body);
       return structuredClone(piSettings);
     }
-    if (path === '/api/agents/pi/skills/reload') return structuredClone(piSettings);
+    if (path === '/api/agents/pi/skills/reload') {
+      piSettings.skills.count = piSettings.skills.items.filter(({ enabled }) => enabled).length;
+      return structuredClone(piSettings);
+    }
+    if (path === '/api/agents/pi/skills/manage') {
+      const skill = piSettings.skills.items.find(({ directory }) => directory === body.directory);
+      if (!skill || skill.revision !== body.revision) throw new Error('技能已变更，请重新扫描。');
+      if (body.action === 'uninstall') piSettings.skills.items = piSettings.skills.items.filter((item) => item !== skill);
+      else skill.enabled = body.action === 'enable';
+      piSettings.skills.count = piSettings.skills.items.filter(({ enabled }) => enabled).length;
+      return {
+        settings: structuredClone(piSettings),
+        trashPath: body.action === 'uninstall' ? `.zhiyue/trash/skills/test/${skill.directory}` : undefined,
+      };
+    }
     if (path === '/api/commands')
       return {
         desktop: true,

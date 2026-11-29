@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { deflateSync, crc32 } from 'node:zlib';
+import { seed } from '../app/web/test/helpers/sqliteFixture.js';
 import { createApp } from '../app/web/src/server.js';
 import { PiClient } from '../app/web/src/lib/pi.js';
 import type { App } from '../app/web/src/server.js';
@@ -17,12 +18,12 @@ try {
   await fs.mkdir(path.join(root, '.zhiyue', 'catalog'), { recursive: true });
   await fs.mkdir(path.join(root, 'papers'));
   await fs.writeFile(path.join(root, 'README.md'), 'Synthetic public integration fixture. No real papers or private data.');
-  await fs.writeFile(path.join(root, '.zhiyue', 'catalog', '文献索引.json'), JSON.stringify({
+  seed(root, 'catalog', {
     records: [{
       literature_id: 'L001', title: 'Synthetic Pi Integration Sample', authors: ['Test Author'],
       year: 2026, file: 'papers/sample.pdf', versions: [],
     }],
-  }));
+  });
   const stream = 'BT /F1 12 Tf 30 100 Td (This is a synthetic Pi integration test PDF. Sample value: 42.) Tj ET';
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',

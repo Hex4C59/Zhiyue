@@ -28,6 +28,10 @@ def parser():
  c=s.add_parser('delete-category',help='在库写锁下把空分类目录移到回收站')
  c.add_argument('--category',required=True,help='papers下的顶层目录名')
  c.add_argument('--subcategory',default='',help='要删除的子目录；省略时删除顶层')
+ c=s.add_parser('manage-skill',help='在库写锁下停用、启用或卸载自定义技能')
+ c.add_argument('--action',choices=['disable','enable','uninstall'],required=True)
+ c.add_argument('--directory',required=True,help='技能目录名')
+ c.add_argument('--revision',required=True,help='SKILL.md 的 SHA-256')
  c=s.add_parser('move-paper',help='在库写锁下把一篇文献及其来源记录移到现有分类，并同步README、引用、台账和索引')
  c.add_argument('--literature-id',required=True,help='文献编号，例如L003')
  c.add_argument('--category',required=True,help='已存在的分类目录，相对项目路径，必须位于papers下')
@@ -65,7 +69,7 @@ def main(argv=None):
  if args.command=='doctor':return doctor(root,args.network)
  if args.command=='catalog':
   import categories
-  with categories.library_lock(root):c=library.build(root,not args.no_hash)
+  with categories.library_lock(root):c=library.build(root,not args.no_hash,locked=True)
   return {k:c[k] for k in ['record_count','archived_primary_count','source_record_count']}|{'issue_count':len(c['issues'])}
  if args.command=='migrate':
   import categories
@@ -77,6 +81,9 @@ def main(argv=None):
  if args.command=='delete-category':
   import categories
   return categories.delete(root,args.category,args.subcategory)
+ if args.command=='manage-skill':
+  from skill_management import manage
+  return manage(root,args.action,args.directory,args.revision)
  if args.command=='move-paper':
   import categories
   return categories.move_paper(root,args.literature_id,args.category,include_related_versions=args.include_related_versions)
@@ -98,17 +105,17 @@ def main(argv=None):
    except Exception as exc:
     result['archive'].append({'batch':batch,'action':'failed','error':str(exc)})
   # committed 之后仍可能停在索引重建前；repair 结束前统一重建一次派生索引。
-  with categories.library_lock(root):catalog=library.build(root)
+  with categories.library_lock(root):catalog=library.build(root,locked=True)
   result['catalog']={k:catalog[k] for k in ['record_count','archived_primary_count','source_record_count']}|{'issue_count':len(catalog['issues'])}
   return result
  if args.command=='status':
-  names=[args.batch] if args.batch else sorted(p.parent.name for p in (meta(root)/'batches').glob('*/下载状态.json'));result=[]
+  names=[args.batch] if args.batch else batches.ids(root);result=[]
   for name in names:
    d,x=batches.read(root,name);result.append({'batch':name,'entries':len(x['entries']),'counts':x.get('counts',{}),'scope_note':x.get('scope_note','')})
   return result
  if args.command=='pack':
   from sharing import pack
-  names=sorted(p.parent.name for p in (meta(root)/'batches').glob('*/下载状态.json')) if args.all else [n for a in args.batch or [] for n in a.split(',')]
+  names=batches.ids(root) if args.all else [n for a in args.batch or [] for n in a.split(',')]
   if not names:raise ValueError('请指定--batch或--all')
   if len(names)!=len(set(names)):raise ValueError('同一批次重复指定')
   return pack(root,names,args.output,args.mode,args.allow_partial,not args.no_related)
@@ -118,7 +125,7 @@ def main(argv=None):
    import categories
    with categories.library_lock(root):
     category=rel(root,categories.require_category(root,args.category or configuration(root)['archive_category']))
-    x=batches.create(root,args.batch,args.input,category)
+    x=batches.create(root,args.batch,args.input,category,locked=True)
    return {'batch':args.batch,'entries':len(x['entries']),'category':x['category']}
   if args.command=='collect':return workflow.collect(root,args.batch,args.directory,args.item)
   if args.command=='download':

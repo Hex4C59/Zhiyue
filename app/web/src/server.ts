@@ -77,6 +77,16 @@ async function handleAgentRoutes(
   if (method === 'POST' && route === '/api/agents/pi/connect') { json(res, await chats.connect()); return true; }
   if (method === 'GET' && route === '/api/agents/pi/settings') { json(res, await chats.settings()); return true; }
   if (method === 'POST' && route === '/api/agents/pi/skills/reload') { json(res, await chats.reloadSkills()); return true; }
+  if (method === 'POST' && route === '/api/agents/pi/skills/manage') {
+    if (req.headers.origin !== url.origin) throw error('请从本机界面管理技能。', 403);
+    const { action, directory, revision } = await readJson(req);
+    if (action !== 'disable' && action !== 'enable' && action !== 'uninstall') throw error('技能操作无效。');
+    if (typeof directory !== 'string' || !directory || directory.length > 255 ||
+      /[\\/:*?"<>|%\x00-\x1f\x7f]|[. ]$/.test(directory)) throw error('技能目录名无效。');
+    if (typeof revision !== 'string' || !/^[0-9a-f]{64}$/.test(revision)) throw error('技能版本标识无效。');
+    json(res, await chats.manageSkill({ action, directory, revision }));
+    return true;
+  }
   if (method === 'POST' && route === '/api/agents/pi/settings/reload') { json(res, await chats.reloadConfiguration()); return true; }
   if (method === 'GET' && route === '/api/commands') {
     json(res, { commands: chats.commands(), desktop: desktopCommandsAvailable() }); return true;
@@ -246,13 +256,13 @@ async function handleLibraryAndJobRoutes(
     return true;
   }
   if (method === 'POST' && route === '/api/translations/batches') {
-    const submitted = translations.startBatch(await readJson(req));
+    const submitted = await translations.startBatch(await readJson(req));
     json(res, submitted, submitted.replayed ? 200 : 202);
     return true;
   }
   const batchCancel = /^\/api\/translations\/batches\/([A-Za-z0-9_-]{1,128})\/cancel$/.exec(route);
   if (method === 'POST' && batchCancel) {
-    json(res, translations.cancelBatch(batchCancel[1] as string), 202);
+    json(res, await translations.cancelBatch(batchCancel[1] as string), 202);
     return true;
   }
   if (method === 'GET' && route === '/api/library') { json(res, await library.getLibrary()); return true; }
@@ -488,7 +498,8 @@ export async function createApp({
   translations = new PdfTranslationService({
     root, python, library, emit, getModel: (modelId?: string) => chats.pi.translationModel(modelId), ...translation,
   });
-  const uploads = new UploadService(stateDir);
+  await translations.restore();
+  const uploads = new UploadService(stateDir, root);
   const ui = new UiStateStore(path.join(stateDir, 'ui.json'));
   const ctx: RouteContext = {
     root, stateDir, python, library, jobs, chats, translations, uploads, ui, connections, emit,
@@ -577,11 +588,6 @@ export async function startServer(): Promise<App> {
   }
   if (!fs.existsSync(paths.agents)) {
     await fsp.copyFile(path.join(appPaths().templatesDir, 'library-AGENTS.md'), paths.agents);
-  }
-  if (!fs.existsSync(path.join(paths.catalog, '文献索引.json'))) {
-    await fsp.writeFile(path.join(paths.catalog, '文献索引.json'), JSON.stringify({
-      schema_version: 1, record_count: 0, records: [], issues: [],
-    }));
   }
   const app = await createApp({ root: workspace });
   // dist 不入库，源码检出后必须先构建；缺产物时提前报错，而不是让页面白屏或 404。

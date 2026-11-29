@@ -14,7 +14,7 @@
 
 - `papers/` 保存归档原文和来源记录。`notes/` 保存逐篇笔记，`synthesis/` 保存跨论文综合，`outputs/` 保存汇报、翻译、分享包等成果。
 - `.zhiyue/skills/` 保存指令型技能（每个技能一个目录与 `SKILL.md`）；网站只把技能清单放进提示，正文经 `read_skill` 按需读取，技能内其他文件不会被读取。
-- `.zhiyue/` 是程序管理区：`.zhiyue/catalog/文献索引.json` 是书目索引，`.zhiyue/batches/` 是下载批次与状态，`.zhiyue/docs/` 是内部文档，`.zhiyue/tmp/` 是临时提取、截图和渲染。不要移动、改名或删除 `.zhiyue/` 内的程序文件；需要调整结构时交给一次性迁移脚本。
+- `.zhiyue/` 是程序管理区：`.zhiyue/data/library.sqlite` 保存书目、任务和状态，`.zhiyue/batches/` 保存批次输入和导出，`.zhiyue/docs/` 是内部文档，`.zhiyue/tmp/` 是临时提取、截图和渲染。不要移动、改名或删除 `.zhiyue/` 内的程序文件；需要调整结构时交给一次性迁移脚本。
 - `README.md` 是文献总索引和阅读状态入口。沿用已有分类，不为统一外观批量搬移或改名。
 - 保留原始 PDF；翻译、OCR、字体修复、兼容预览和标注版作为明确命名的衍生文件保存，并说明对应原文与处理范围。
 - 分类与文献归属用工具完成。先用 `library_categories` 核对目录，使用 `create_category` 新建文件夹，使用 `rename_category` 改名。用户给出明确编号和目标后，单篇用 `move_paper`，多篇按目标分组并用 `move_papers` 一次提交。用 `get_download_status` 核对结果。移动及引用更新由工具完成。

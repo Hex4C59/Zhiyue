@@ -227,29 +227,24 @@ def _collect_candidates(root, old):
 
 
 def _update_ledgers(root, old, new):
-    base = meta(root) / 'batches'
-    if not base.is_dir():
-        return
-    for path in sorted(base.glob('*/下载状态.json')):
-        for _ in range(3):
-            raw = path.read_bytes()
-            try:
-                state = json.loads(raw.decode('utf-8-sig'))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise RuntimeError(f'批次台账无法解析：{path.parent.name}') from exc
-            if not isinstance(state, dict):
-                raise RuntimeError(f'批次台账格式无效：{path.parent.name}')
-            value = state.get('category')
-            updated = _replace_prefix(value, old, new)
-            if updated == value:
-                break
+    import batches
+    for batch in batches.ids(root):
+        directory, state = batches.read(root, batch)
+        value = state.get('category')
+        updated = _replace_prefix(value, old, new)
+        changed = updated != value
+        if changed:
             state['category'] = updated
-            if path.read_bytes() != raw:
-                continue
-            atomic_text(path, json.dumps(state, ensure_ascii=False, indent=2) + '\n')
-            break
-        else:
-            raise RuntimeError(f'批次台账正在写入，请稍后重试：{path.parent.name}')
+        for entry in state['entries']:
+            for row in [entry, *entry.get('related', [])]:
+                for key in ('file', 'source_record'):
+                    if key in row:
+                        target = _replace_prefix(row[key], old, new)
+                        if target != row[key]:
+                            row[key] = target
+                            changed = True
+        if changed:
+            batches.write(root, directory, state, locked=True)
 
 
 def _update_receipts(root, old, new):
@@ -310,13 +305,11 @@ def _rewrite_all(root, journal_path, journal):
 
 def _rebuild_catalog(root):
     """Rebuild paths and issues without discarding hashes already recorded for the same file name."""
-    catalog = meta(root) / 'catalog/文献索引.json'
-    prior = load(catalog, {})
+    prior = library_index.stored(root)
     if not isinstance(prior, dict):
         prior = {}
     prior_by_id = {record.get('literature_id'): record for record in prior.get('records', []) if isinstance(record, dict)}
-    result = library_index.build(root, False)
-    changed = False
+    result = library_index.build(root, False, write=False)
     for record in result['records']:
         old = prior_by_id.get(record.get('literature_id'))
         if not old:
@@ -328,30 +321,20 @@ def _rebuild_catalog(root):
         for key in ('sha256', 'bytes', 'integrity_status'):
             if record.get(key) is None and old.get(key) is not None:
                 record[key] = old[key]
-                changed = True
-    if changed:
-        save(catalog, result)
-        fields = ['literature_id', 'title', 'authors', 'year', 'doi', 'venue', 'format', 'version',
-                  'document_type', 'file', 'source_record', 'pages', 'sha256']
-        atomic_text(meta(root) / 'catalog/文献总目录.csv', csv_text(result['records'], fields), True)
+    library_index.publish(root, result, locked=True)
 
 
 def _batch_references(root, relative):
     """Return batch ids whose category is this folder, a child, or a parent."""
-    base = meta(root) / 'batches'
-    if not base.is_dir():
-        return []
+    import batches
     refs = []
-    for path in sorted(base.glob('*/下载状态.json')):
-        try:
-            state = json.loads(path.read_text('utf-8-sig'))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-            continue
-        value = state.get('category') if isinstance(state, dict) else None
+    for batch in batches.ids(root):
+        _, state = batches.read(root, batch)
+        value = state.get('category')
         if not isinstance(value, str):
             continue
         if value == relative or value.startswith(relative + '/') or relative.startswith(value + '/'):
-            refs.append(path.parent.name)
+            refs.append(batch)
     return refs
 
 
@@ -368,7 +351,7 @@ def _check_deletable_category(root, target):
                 yield from record_paths(version)
 
     # 同时检查持久化索引和当前读取结果；README 更新后的重建不能掩盖旧索引里待修复的版本引用。
-    stored = load(meta(root) / 'catalog/文献索引.json', {})
+    stored = library_index.stored(root)
     for catalog in (stored, library_index.read(root)):
         records = catalog.get('records', []) if isinstance(catalog, dict) else None
         if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):

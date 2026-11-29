@@ -19,6 +19,9 @@ const title = computed(() => paper.value ? titleOf(paper.value) : '文献已不�
     </div>
     <div class="translation-job-stage">
       <span>{{ job.stage }}</span>
+      <time v-if="!activeTranslationJob(job)" :datetime="job.updatedAt" :title="job.model">
+        {{ new Date(job.updatedAt).toLocaleString('zh-CN') }}
+      </time>
       <span v-if="job.status === 'queued'">第 {{ w.queuePositions.value.get(job.id) }} 位</span>
       <span v-else-if="activeTranslationJob(job)">{{ Math.round(job.percent) }}%</span>
     </div>

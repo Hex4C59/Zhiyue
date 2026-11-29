@@ -1,3 +1,4 @@
+import { seed, jobs as savedJobs } from './helpers/sqliteFixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
@@ -23,7 +24,7 @@ const record = (): JobRecord => ({
 
 test('入队存盘失败不留下永久排队记录，修复磁盘后新任务可可靠执行', async (t) => {
   const { manager, events } = await fixture(t);
-  const file = path.join(manager.stateDir, 'jobs.json');
+  const file = path.join(manager.stateDir, 'library.sqlite-wal');
   await mkdir(file);
   try {
     await assert.rejects(manager.refreshCatalog());
@@ -34,7 +35,7 @@ test('入队存盘失败不留下永久排队记录，修复磁盘后新任务�
   const accepted = await manager._enqueue({ title: '恢复后任务' }, async () => { executed = true; });
   await manager.queue;
   assert.equal(executed, true);
-  const saved = JSON.parse(await readFile(file, 'utf8')) as JobRecord[];
+  const saved = savedJobs(manager.root);
   assert.equal(saved.length, 1);
   assert.equal(saved[0]!.id, accepted.id);
   assert.equal(saved[0]!.status, 'completed');
@@ -69,41 +70,28 @@ test('日志立即脱敏且限长，通知每100毫秒合并，终态和关闭�
   assert.match(events.at(-1)!.job.log, /关闭前最新日志/);
   t.mock.timers.tick(1000);
   assert.equal(events.length, count);
-  const saved = JSON.parse(await readFile(path.join(manager.stateDir, 'jobs.json'), 'utf8')) as JobRecord[];
+  const saved = savedJobs(manager.root);
   assert.equal(saved[0]!.log, job.log);
 });
 
-test('台账摘要缓存按文件变化失效，返回值隔离且命中前仍拒绝目录逃逸', async (t) => {
+test('台账摘要读取同库 CLI 提交的记录，并验证批次目录', async t => {
   const { root, manager } = await fixture(t);
-  const directory = path.join(root, '.zhiyue/batches/batch-one');
+  const id = 'batch-one';
+  const directory = path.join(root, '.zhiyue/batches', id);
   await mkdir(directory, { recursive: true });
-  const ledger = path.join(directory, '下载状态.json');
-  const content = (count: number) => JSON.stringify({ scope_note: 'cache-probe',
-    entries: Array.from({ length: count }, () => ({ status: 'pending' })) });
-  await writeFile(ledger, content(1));
-  const parse = JSON.parse;
-  let reads = 0;
-  JSON.parse = (text, reviver) => { if (text.includes('cache-probe')) reads++; return parse(text, reviver); };
-  try {
-    const first = await manager._summary('batch-one');
-    first.counts.pending = 999;
-    assert.equal((await manager._summary('batch-one')).counts.pending, 1);
-    assert.equal(reads, 1, '未变化台账不重复解析正文');
-    await writeFile(ledger, content(2));
-    assert.equal((await manager._summary('batch-one')).entries, 2);
-    assert.equal(reads, 2);
-    await writeFile(ledger, '{"scope_note":"cache-probe"');
-    await assert.rejects(manager._summary('batch-one'), SyntaxError);
-    await writeFile(ledger, content(3));
-    assert.equal((await manager._summary('batch-one')).entries, 3);
-    assert.equal(reads, 4, '读取错误不成为可用缓存');
-  } finally { JSON.parse = parse; }
+  const update = (count: number) => seed(root, 'batch', { batch_id: id, counts: { pending: count },
+    entries: Array.from({length: count}, (_, i) => ({item_id: `I${i}`, status: 'pending'})) });
+  update(1);
+  const first = await manager._summary(id);
+  first.counts.pending = 99;
+  assert.equal((await manager._summary(id)).counts.pending, 1);
+  update(2);
+  assert.equal((await manager._summary(id)).entries, 2);
   const outside = path.join(root, 'outside');
   await mkdir(outside);
-  await writeFile(path.join(outside, '下载状态.json'), content(9));
   await rm(directory, { recursive: true });
   await symlink(outside, directory, process.platform === 'win32' ? 'junction' : 'dir');
-  await assert.rejects(manager._summary('batch-one'), /批次目录逃逸/);
+  await assert.rejects(manager._batchPath(id), /批次目录逃逸/);
 });
 
 test('一次提交一百个 PDF 只读取一次索引，下一批重新查重', async (t) => {
@@ -121,10 +109,10 @@ test('一次提交一百个 PDF 只读取一次索引，下一批重新查重', 
   const submit = () => manager.startLocalImports({ category: 'papers/topic',
     uploads: Array.from({ length: 100 }, () => ({ title: '合成论文', uploadPath })) });
   const read = t.mock.method(manager, '_catalogByDigest');
-  await writeFile(path.join(catalog, '文献索引.json'), JSON.stringify({ records }));
+  seed(root, 'catalog', { records });
   await assert.rejects(submit(), /L001/);
   assert.equal(read.mock.callCount(), 1);
-  await writeFile(path.join(catalog, '文献索引.json'), JSON.stringify({ records: [] }));
+  seed(root, 'catalog', { records: [] });
   t.mock.method(manager, '_enqueue', async () => record());
   const { skipped } = await submit();
   assert.equal(read.mock.callCount(), 2);
@@ -132,36 +120,10 @@ test('一次提交一百个 PDF 只读取一次索引，下一批重新查重', 
   assert.ok(skipped.every((item) => item.reason.includes('与本批第 1 个文件相同')));
 });
 
-test('失效批次摘要最多四路读取，结果排序不受完成顺序影响', async (t) => {
+test('批次列表按编号倒序且不逐批读取详情', async t => {
   const { root, manager } = await fixture(t);
-  for (let index = 0; index < 8; index++) await mkdir(path.join(root, '.zhiyue/batches', `batch-${index}`), { recursive: true });
-  const gates: Array<() => void> = [];
-  let active = 0;
-  let maximum = 0;
-  let started = 0;
-  let firstFour!: () => void;
-  let allEight!: () => void;
-  const first = new Promise<void>((resolve) => { firstFour = resolve; });
-  const second = new Promise<void>((resolve) => { allEight = resolve; });
-  manager._summary = async (batch): Promise<BatchSummary> => {
-    maximum = Math.max(maximum, ++active);
-    started++;
-    const gate = new Promise<void>((resolve) => gates.push(resolve));
-    if (started === 4) firstFour();
-    if (started === 8) allEight();
-    await gate;
-    active--;
-    return { batch, entries: 1, counts: { pending: 1 }, scope_note: '' };
-  };
-  const operation = manager.listBatches();
-  try {
-    await first;
-    assert.equal(started, 4);
-    for (const release of gates.slice(0, 4).reverse()) release();
-    await second;
-    for (const release of gates.slice(4).reverse()) release();
-    assert.equal(maximum, 4);
-    assert.deepEqual((await operation).map(({ batch }) => batch),
-      Array.from({ length: 8 }, (_, index) => `batch-${7 - index}`));
-  } finally { for (const release of gates) release(); await operation; }
+  for (let i = 0; i < 8; i++) seed(root, 'batch', { batch_id: `batch-${i}`, entries: [], counts: {} });
+  t.mock.method(manager, '_summary', () => assert.fail('列表查询不应逐个读取批次'));
+  assert.deepEqual((await manager.listBatches()).map(row => row.batch),
+    Array.from({ length: 8 }, (_, i) => `batch-${7-i}`));
 });

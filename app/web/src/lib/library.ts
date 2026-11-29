@@ -1,8 +1,7 @@
 import { readFile, writeFile, mkdir, rename, realpath, stat, readdir, lstat } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { libraryPaths } from './paths.js';
+import { libraryDb } from './libraryDb.js';
 import { statusError } from './errors.js';
 
 export type ReadStatus = 'unread' | 'reading' | 'read';
@@ -117,6 +116,7 @@ export class Library {
   readonly root: string;
   readonly stateDir: string;
   cache: Promise<LibraryData> | null;
+  private databaseStamp = '';
   writes: Promise<unknown>;
   private reading: Promise<ReadingState> | null = null;
   categoryCommand: (args: string[]) => Promise<unknown>;
@@ -133,8 +133,7 @@ export class Library {
   // No PDF parsing: bibliography and explicitly associated JSON sidecars only.
   async _load(): Promise<LibraryData> {
     const root = await realpath(this.root);
-    const catalogText = (await readFile(path.join(libraryPaths(root).catalog, '文献索引.json'), 'utf8')).replace(/^\uFEFF/, '');
-    const catalog = JSON.parse(catalogText) as { records?: CatalogRecord[] };
+    const catalog = await libraryDb<{ records?: CatalogRecord[] }>(root, 'catalog.read');
     const allowed = new Set<string>();
     const add = (value: unknown): void => {
       if (typeof value !== 'string') return;
@@ -305,6 +304,16 @@ export class Library {
   }
 
   async _data(): Promise<LibraryData> {
+    const database = path.join(this.root, '.zhiyue/data/library.sqlite');
+    const info = await stat(database, { bigint: true }).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'ENOENT') throw err;
+      return null;
+    });
+    const stamp = info ? `${info.mtimeNs}/${info.size}` : '';
+    if (stamp !== this.databaseStamp) {
+      this.cache = null;
+      this.databaseStamp = stamp;
+    }
     if (!this.cache) {
       this.cache = this._load().catch((error: unknown) => {
         this.cache = null;
@@ -317,12 +326,8 @@ export class Library {
   _reading(): Promise<ReadingState> {
     if (this.reading) return this.reading;
     // 只合并重叠读取；完成后清除引用，下一次查询仍能看到外部文件更新。
-    const operation = readFile(path.join(this.stateDir, 'reading.json'), 'utf8')
-      .then((text) => JSON.parse(text.replace(/^\uFEFF/, '')) as ReadingState)
-      .catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return {};
-        throw error;
-      }).finally(() => { if (this.reading === operation) this.reading = null; });
+    const operation = libraryDb<ReadingState>(this.root, 'state.read')
+      .finally(() => { if (this.reading === operation) this.reading = null; });
     this.reading = operation;
     return operation;
   }
@@ -357,17 +362,9 @@ export class Library {
       const data = await this._data();
       const paper = data.paperById.get(id);
       if (!paper) throw statusError('文献不存在', 404);
-      const reading = await this._reading();
-      // 读取可能与只读查询合并；新状态独立构造，不能提前修改其他查询正在使用的对象。
-      const updated = { ...reading, [id]: { readStatus: 'unread', starred: false, ...reading[id], ...change } };
-      await mkdir(this.stateDir, { recursive: true });
-      const target = path.join(this.stateDir, 'reading.json');
-      const temp = `${target}.${randomUUID()}.tmp`;
-      await writeFile(temp, JSON.stringify(updated, null, 2), { mode: 0o600 });
-      await rename(temp, target);
-      // 提交前发起的只读查询仍可完成，但后续写入必须重新读取已提交的状态。
+      const entry = await libraryDb<ReadingState[string]>(this.root, 'state.patch', { id, fields: change });
       this.reading = null;
-      return copy(withReading(paper, updated));
+      return copy(withReading(paper, { [id]: entry }));
     });
     this.writes = operation.catch(() => {});
     return operation;

@@ -294,10 +294,7 @@ test('安装布局首次启动自动创建文献库，并能离线导入一篇�
       `${name} 技能应来自打包模板`,
     );
   }
-  const catalogFile = path.join(library, '.zhiyue/catalog/文献索引.json');
-  const placeholder = JSON.parse(await fsp.readFile(catalogFile, 'utf8')) as Catalog;
-  assert.equal(placeholder.record_count, 0);
-  assert.deepEqual(placeholder.records, []);
+  await fsp.access(path.join(library, '.zhiyue/data/library.sqlite'));
 
   const status = await api<StatusResponse>(base, '/api/status');
   assert.equal(path.resolve(status.root).toLowerCase(), path.resolve(library).toLowerCase());
@@ -362,7 +359,11 @@ test('安装布局首次启动自动创建文献库，并能离线导入一篇�
   assert.equal(sidecar['文献编号'], 'L001');
   assert.equal(sidecar['DOI'], doi);
   assert.match(await fsp.readFile(readme, 'utf8'), /\|\s*L001\s*\|/, 'README 应新增 L001 索引行');
-  const rebuilt = JSON.parse(await fsp.readFile(catalogFile, 'utf8')) as Catalog;
+  const catalogQuery = spawnSync(python, [path.join(runtimeDir, 'app/web/python/library_store.py'), library, 'catalog.read'], {
+    encoding: 'utf8', input: '{}', env: { ...process.env, PYTHONUTF8: '1' },
+  });
+  assert.equal(catalogQuery.status, 0, catalogQuery.stderr);
+  const rebuilt = JSON.parse(catalogQuery.stdout) as Catalog;
   assert.equal(rebuilt.record_count, 1);
   assert.equal(rebuilt.records[0].title, title);
 

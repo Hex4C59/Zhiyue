@@ -125,39 +125,22 @@ def _write_move_reference(path, reference):
 
 def _update_ledger_files(root, mapping):
     """Rewrite archived paths on batch entries; the batch-level category stays unchanged."""
-    base = meta(root) / 'batches'
-    if not base.is_dir():
-        return 0
+    import batches
     pairs = dict(mapping)
     changed = 0
-    for path in sorted(base.glob('*/下载状态.json')):
-        for _ in range(3):
-            raw = path.read_bytes()
-            try:
-                state = json.loads(raw.decode('utf-8-sig'))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise RuntimeError(f'批次台账无法解析：{path.parent.name}') from exc
-            if not isinstance(state, dict):
-                raise RuntimeError(f'批次台账格式无效：{path.parent.name}')
-            touched = False
-            entries = state.get('entries')
-            for entry in entries if isinstance(entries, list) else []:
-                if not isinstance(entry, dict):
-                    continue
+    for batch in batches.ids(root):
+        directory, state = batches.read(root, batch)
+        touched = False
+        for entry in state['entries']:
+            for row in [entry, *entry.get('related', [])]:
                 for key in ('file', 'source_record'):
-                    value = entry.get(key)
-                    if isinstance(value, str) and value in pairs and pairs[value] != value:
-                        entry[key] = pairs[value]
+                    value = row.get(key)
+                    if value in pairs and value != pairs[value]:
+                        row[key] = pairs[value]
                         touched = True
-            if not touched:
-                break
-            if path.read_bytes() != raw:
-                continue
-            atomic_text(path, json.dumps(state, ensure_ascii=False, indent=2) + '\n')
+        if touched:
+            batches.write(root, directory, state, locked=True)
             changed += 1
-            break
-        else:
-            raise RuntimeError(f'批次台账正在写入，请稍后重试：{path.parent.name}')
     return changed
 
 

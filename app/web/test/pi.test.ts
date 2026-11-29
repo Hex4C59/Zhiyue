@@ -1,3 +1,4 @@
+import { seed } from './helpers/sqliteFixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -75,6 +76,10 @@ interface MockSession {
   subscribe(listener: (event: Record<string, unknown>) => void): () => void;
   setModel(model: MockModel, options?: { persist?: boolean }): Promise<void>;
   setThinkingLevel(level: string, options?: { persist?: boolean }): void;
+  promptRefreshes: number;
+  systemPrompt: string;
+  getActiveToolNames(): string[];
+  setActiveToolsByName(names: string[]): void;
   getAvailableThinkingLevels(): string[];
   prompt(text: string, options?: { images?: unknown[]; expandPromptTemplates?: boolean }): Promise<void>;
   abort(): Promise<void>;
@@ -182,6 +187,14 @@ function mockSDK(agentDir: string): MockSdk {
         setThinkingLevel: (level, levelOptions) => {
           session.thinkingLevel = level;
           session.thinkingOptions = levelOptions;
+        },
+        promptRefreshes: 0,
+        systemPrompt: options.resourceLoader.getSystemPrompt(),
+        getActiveToolNames: () => ['library_search', 'read_skill'],
+        setActiveToolsByName: (names) => {
+          assert.deepEqual(names, session.getActiveToolNames());
+          session.promptRefreshes++;
+          session.systemPrompt = options.resourceLoader.getSystemPrompt();
         },
         getAvailableThinkingLevels: () => (session.model.reasoning ? ['off', 'minimal', 'low', 'medium', 'high'] : ['off']),
         prompt: async (text, promptOptions) => {
@@ -532,8 +545,9 @@ test('Pi 上下文压缩写入全局设置并对已有会话生效', async (t) =
 
 test('HTTP 提供 Pi 状态和连接接口', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'literature-pi-http-'));
+  fs.writeFileSync(path.join(dir, 'README.md'), '# 测试文献库\n');
   fs.mkdirSync(path.join(dir, '.zhiyue', 'catalog'), { recursive: true });
-  fs.writeFileSync(path.join(dir, '.zhiyue', 'catalog', '文献索引.json'), JSON.stringify({ records: [] }));
+  seed(dir, 'catalog', { records: [] });
   const stateDir = path.join(dir, '.zhiyue', 'data');
   const agentDir = path.join(dir, 'pi-agent');
   const sdk = mockSDK(agentDir);
@@ -578,9 +592,51 @@ test('HTTP 提供 Pi 状态和连接接口', async (t) => {
   fs.writeFileSync(path.join(reloadSkillDir, 'SKILL.md'), '---\nname: demo\ndescription: 演示技能。\n---\n\n# 演示\n');
   response = await post('/api/agents/pi/skills/reload', {});
   assert.equal(response.status, 200);
-  const reloaded = await response.json() as { skills: { count: number; items: Array<{ name: string }> } };
+  const reloaded = await response.json() as { skills: import('../shared/skills.js').SkillSettings };
   assert.equal(reloaded.skills.count, 1);
-  assert.equal(reloaded.skills.items[0]?.name, 'demo');
+  const demo = reloaded.skills.items[0]!;
+  assert.equal(demo.name, 'demo');
+  assert.equal(demo.enabled, true);
+  assert.equal(demo.bundled, false);
+  assert.equal('filePath' in demo, false);
+  const payload = { action: 'disable', directory: 'demo', revision: demo.revision };
+  const manage = (data: Record<string, unknown>, origin = base) => fetch(base + '/api/agents/pi/skills/manage', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(data),
+  });
+  assert.equal((await post('/api/agents/pi/skills/manage', payload)).status, 403);
+  assert.equal((await manage(payload, 'https://example.com')).status, 403);
+  assert.equal((await manage({ ...payload, directory: '../demo' })).status, 400);
+  assert.equal((await manage({ ...payload, revision: '0'.repeat(64) })).status, 409);
+  assert.equal(fs.existsSync(reloadSkillDir), true);
+
+  const skillChat = app.chats.create();
+  await app.chats.command(skillChat.id, '/skill:demo 开始');
+  await wait(() => lastMessage(app.chats, skillChat.id).status === 'completed');
+  const liveSession = sdk.created.at(-1)!;
+  assert.match(liveSession.systemPrompt, /<name>demo<\/name>/);
+  assert.equal(liveSession.promptRefreshes, 0);
+  response = await manage(payload);
+  assert.equal(response.status, 200, await response.clone().text());
+  const disabled = await response.json() as { settings: typeof reloaded; trashPath?: string };
+  assert.equal(disabled.settings.skills.count, 0);
+  assert.equal(disabled.settings.skills.items[0]?.enabled, false);
+  assert.equal(disabled.trashPath, undefined);
+  assert.equal(fs.existsSync(reloadSkillDir), false);
+  const commandList = await (await fetch(base + '/api/commands')).text();
+  assert.doesNotMatch(commandList, /skill:demo/);
+  const skillList = await app.chats.command(skillChat.id, '/skills');
+  assert.doesNotMatch(skillList.kind === 'local' ? skillList.text : '', /demo/);
+  await assert.rejects(app.chats.command(skillChat.id, '/skill:demo'), /未加载|未知/);
+  await assert.rejects(piClient.readSkill('demo'), /未加载/);
+  await app.chats.send(skillChat.id, { text: '继续' });
+  await wait(() => lastMessage(app.chats, skillChat.id).status === 'completed');
+  assert.doesNotMatch(liveSession.systemPrompt, /<name>demo<\/name>/);
+  assert.equal(liveSession.promptRefreshes, 1);
+  assert.equal((await manage({ ...payload, action: 'enable' })).status, 200);
+  await app.chats.command(skillChat.id, '/skill:demo 再次使用');
+  await wait(() => lastMessage(app.chats, skillChat.id).status === 'completed');
+  assert.match(liveSession.systemPrompt, /<name>demo<\/name>/);
+  assert.equal(liveSession.promptRefreshes, 2);
 
   response = await post('/api/agents/pi/settings/model', { model: '' });
   assert.equal(response.status, 400);
@@ -629,8 +685,15 @@ test('HTTP 提供 Pi 状态和连接接口', async (t) => {
   assert.equal((await post(`/api/chats/${piChat.id}/commands`, { text: '/nope' })).status, 404);
   assert.equal((await post(`/api/chats/${piChat.id}/commands`, { text: '普通问题' })).status, 400);
   const chats = await (await fetch(base + '/api/chats')).json() as unknown[];
-  assert.equal(chats.length, 1);
+  assert.equal(chats.length, 2);
   assert.equal((await post('/api/agents/codex/connect')).status, 404);
+  response = await manage({ ...payload, action: 'uninstall' });
+  assert.equal(response.status, 200, await response.clone().text());
+  const uninstalled = await response.json() as { settings: typeof reloaded; trashPath: string };
+  assert.deepEqual(uninstalled.settings.skills.items, []);
+  assert.match(uninstalled.trashPath, /^\.zhiyue\/trash\/skills\/[0-9a-f]{32}\/demo$/);
+  assert.equal(fs.existsSync(path.join(dir, uninstalled.trashPath, 'SKILL.md')), true);
+  await assert.rejects(piClient.readSkill('demo'), /未加载/);
 });
 
 function gate() {

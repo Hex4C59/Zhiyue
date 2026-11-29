@@ -1,3 +1,4 @@
+import { seed } from './helpers/sqliteFixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -160,12 +161,12 @@ for i in range(5):
 w.write(sys.argv[1])`;
   await promisify(execFile)(python, ['-c', fixture, file], { windowsHide: true, timeout: 10000 });
   const original = await readFile(file);
-  await writeFile(path.join(root, '.zhiyue/catalog', '文献索引.json'), JSON.stringify({
+  seed(root, 'catalog', {
     records: [{
       literature_id: 'L001', title: 'Synthetic selection test', authors: [], year: 2026,
       file: 'papers/selectable.pdf', versions: [],
     }],
-  }));
+  });
   const app = await createApp({ root, stateDir: path.join(root, '.zhiyue/data'), connectPi: false });
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', () => resolve()));
   t.after(async () => { await app.close(); await rm(root, { recursive: true, force: true }); });
