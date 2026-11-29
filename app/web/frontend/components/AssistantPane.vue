@@ -9,7 +9,6 @@ import ApprovalCard from './ApprovalCard.vue';
 import NoteDraftCard from './NoteDraftCard.vue';
 import FolderActionCard from './FolderActionCard.vue';
 import ClassifyProposalCard from './ClassifyProposalCard.vue';
-import AgentSettingsDialog from './AgentSettingsDialog.vue';
 import PaperActions from './PaperActions.vue';
 import type { Chat, ChatHistoryState } from '../lib/types';
 import type { WorkspaceApi } from '../lib/workspace';
@@ -266,6 +265,5 @@ function historyDate(chat: Chat): string {
       ><Icon name="restore" />恢复会话</button>
     </div>
     <template v-else><QuestionPapers /><Composer /></template>
-    <AgentSettingsDialog v-if="state.agentSettingsOpen" @close="state.agentSettingsOpen = false" />
   </aside>
 </template>

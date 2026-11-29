@@ -38,7 +38,16 @@ export function paperPublication(paper: { doi?: unknown; publication?: unknown }
   return local && Date.parse(local.checkedAt) >= Date.parse(paper.publication.checkedAt) ? local : paper.publication;
 }
 
-export function venueLabel(paper: { doi?: unknown; venue?: unknown; publication?: unknown }): string {
-  const venue = paperPublication(paper)?.venue || paper.venue;
-  return typeof venue === 'string' && venue.trim() ? venue.trim() : '待核实';
+type PublicationPaper = { doi?: unknown; venue?: unknown; publication?: unknown };
+
+export function publicationVenue(paper: PublicationPaper): string {
+  for (const value of [paperPublication(paper)?.venue, paper.venue]) {
+    const name = typeof value === 'string' ? value.trim() : '';
+    if (name && name !== '待核实') return name;
+  }
+  return '';
+}
+
+export function venueLabel(paper: PublicationPaper): string {
+  return publicationVenue(paper) || '期刊或会议待补充';
 }

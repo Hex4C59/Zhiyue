@@ -56,9 +56,9 @@ onBeforeUnmount(() => reader?.dispose());
 <template>
   <section ref="scope" class="reader-panel" aria-label="阅读区">
     <div id="reader-header" class="reader-header" />
-    <div id="reader-toolbar" class="reader-toolbar" hidden />
     <PaperPublication v-if="workspace.currentPaper.value" :key="workspace.currentPaper.value.literature_id"
       :paper="workspace.currentPaper.value" />
+    <div id="reader-toolbar" class="reader-toolbar" hidden />
     <PdfTranslationControls v-if="pdfPaper?.file" :key="pdfPaper.literature_id"
       :paper-id="pdfPaper.literature_id" :file="pdfPaper.file" />
     <div v-if="visibleNoteCount === 0" id="reader-content" class="reader-content" tabindex="0" aria-label="论文阅读内容">

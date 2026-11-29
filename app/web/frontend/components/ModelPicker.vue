@@ -4,13 +4,17 @@ import Icon from './Icon.vue';
 import type { ModelOption } from '../lib/types';
 import type { WorkspaceApi } from '../lib/workspace';
 
+const props = defineProps<{ settingsModel?: string; settingsDisabled?: boolean }>();
+const emit = defineEmits<{ 'select-default': [id: string] }>();
 const workspace = inject('workspace') as WorkspaceApi;
 const state = workspace.state;
+const inSettings = computed(() => props.settingsModel !== undefined);
 const open = ref(false);
 const activeProvider = ref<string | null>(null);
 const providerQuery = ref('');
 const modelQuery = ref('');
 const trigger = ref<HTMLButtonElement | null>(null);
+const menu = ref<HTMLElement | null>(null);
 const search = ref<HTMLInputElement | null>(null);
 const list = ref<HTMLElement | null>(null);
 const defaultModel: ModelOption = { id: '', label: '默认模型' };
@@ -57,30 +61,41 @@ const query = computed({
   },
 });
 const searchLabel = computed(() => activeProvider.value === null ? '搜索服务商' : '搜索模型');
-const selected = computed(() => workspace.models.value.find((model) => model.id === state.model) ?? defaultModel);
-// 生成中不锁住选择器：当前回合仍用发出时的模型，新模型从下一条消息开始生效。
-const running = computed(() => workspace.busy.value);
-const disabled = computed(
-  () =>
-    state.creating ||
-    workspace.agent.value.available !== true ||
-    !workspace.models.value.length,
-);
+const triggerId = computed(() => inSettings.value ? 'settings-model' : 'model-trigger');
+const menuId = computed(() => inSettings.value ? 'settings-model-menu' : 'model-menu');
+const searchId = computed(() => inSettings.value ? 'settings-model-search' : 'model-search');
+const listId = computed(() => inSettings.value ? 'settings-model-list' : 'model-list');
+const selectedId = computed(() => props.settingsModel ?? state.model);
+const selected = computed(() => workspace.models.value.find(({ id }) => id === selectedId.value));
+const triggerLabel = computed(() => {
+  if (!inSettings.value) return modelLabel(selected.value ?? defaultModel);
+  if (selected.value) return selected.value.label.replace(/ · 默认$/, '');
+  return workspace.models.value.length ? '选择模型' : '尚无可用模型';
+});
+// 生成中不锁住聊天选择器，当前回合仍用发出时的模型。
+const running = computed(() => !inSettings.value && workspace.busy.value);
+const disabled = computed(() => !workspace.models.value.length || (!inSettings.value && (
+  state.creating || workspace.agent.value.available !== true
+)));
+const unavailable = computed(() => disabled.value || (inSettings.value && props.settingsDisabled));
 watch(providers, (groups) => {
-  if (state.model && !workspace.models.value.some((model) => model.id === state.model)) state.model = '';
+  if (!inSettings.value && state.model && !workspace.models.value.some(({ id }) => id === state.model)) state.model = '';
   if (activeProvider.value !== null && !groups.some(({ id }) => id === activeProvider.value)) void goBack();
 });
-watch(disabled, (value) => {
+watch(unavailable, (value) => {
   if (value) open.value = false;
 });
-watch(() => state.focusModelPicker, () => {
-  if (!disabled.value && !open.value) void toggle();
-});
+if (!inSettings.value) {
+  watch(() => state.focusModelPicker, () => {
+    if (!unavailable.value && !open.value) void toggle();
+  });
+}
 function close(focus = false): void {
   open.value = false;
   if (focus) trigger.value?.focus();
 }
 async function toggle(): Promise<void> {
+  if (unavailable.value) return;
   if (open.value) {
     close();
     return;
@@ -108,6 +123,11 @@ async function goBack(): Promise<void> {
   (button ?? search.value)?.focus();
 }
 function choose(id: string): void {
+  if (inSettings.value) {
+    close(true);
+    emit('select-default', id);
+    return;
+  }
   const changed = id !== state.model;
   const option = workspace.models.value.find((model) => model.id === id);
   state.model = id;
@@ -122,6 +142,7 @@ function keydown(event: KeyboardEvent): void {
   if (event.isComposing) return;
   if (event.key === 'Escape') {
     event.preventDefault();
+    event.stopPropagation();
     if (activeProvider.value === null) close(true);
     else void goBack();
     return;
@@ -160,8 +181,8 @@ function keydown(event: KeyboardEvent): void {
   }
 }
 function outside(event: Event): void {
-  const target = event.target as HTMLElement | null;
-  if (!target?.closest?.('#model-menu,#model-trigger')) close();
+  const target = event.target as Node | null;
+  if (target && !menu.value?.contains(target) && !trigger.value?.contains(target)) close();
 }
 onMounted(() => {
   document.addEventListener('pointerdown', outside);
@@ -175,22 +196,28 @@ onBeforeUnmount(() => {
 
 <template>
   <button
-    id="model-trigger"
+    :id="triggerId"
     ref="trigger"
     type="button"
     class="model-trigger"
+    :class="{ 'settings-model-trigger': inSettings }"
     :disabled="disabled"
-    :aria-label="`选择模型：${selected.label}`"
+    :aria-disabled="inSettings && settingsDisabled ? true : undefined"
+    :aria-label="`${inSettings ? '默认模型' : '选择模型'}：${selected?.label || triggerLabel}`"
+    :aria-describedby="inSettings ? 'settings-model-hint' : undefined"
     aria-haspopup="dialog"
     :aria-expanded="open"
-    aria-controls="model-menu"
-    :title="running ? `${selected.label}（任务进行中，切换后从下一条消息生效）` : selected.label"
+    :aria-controls="open ? menuId : undefined"
+    :title="running ? `${selected?.label || triggerLabel}（任务进行中，切换后从下一条消息生效）`
+      : selected?.label || triggerLabel"
     @click="toggle"
   >
-    <span id="model-name">{{ modelLabel(selected) }}</span
-    ><Icon name="chevron" />
+    <span :id="inSettings ? undefined : 'model-name'">{{ triggerLabel }}</span><Icon name="chevron" />
   </button>
-  <div v-if="open" id="model-menu" class="model-menu" role="dialog" aria-label="选择模型" @keydown="keydown">
+  <div
+    v-if="open" :id="menuId" ref="menu" class="model-menu" :class="{ 'settings-model-menu': inSettings }"
+    role="dialog" :aria-label="inSettings ? '选择默认模型' : '选择模型'" @keydown="keydown"
+  >
     <div v-if="activeProvider !== null" class="model-provider-heading">
       <button
         type="button"
@@ -203,17 +230,17 @@ onBeforeUnmount(() => {
     </div>
     <div class="model-search">
       <Icon name="search" /><input
-        id="model-search"
+        :id="searchId"
         ref="search"
         v-model="query"
         type="search"
         :placeholder="searchLabel"
         :aria-label="searchLabel"
-        aria-controls="model-list"
+        :aria-controls="listId"
         autocomplete="off"
       />
     </div>
-    <div v-if="activeProvider === null" id="model-list" ref="list" class="model-list" role="group" aria-label="服务商">
+    <div v-if="activeProvider === null" :id="listId" ref="list" class="model-list" role="group" aria-label="服务商">
       <button
         v-for="provider in visibleProviders"
         :key="provider.id"
@@ -227,7 +254,7 @@ onBeforeUnmount(() => {
       </button>
       <div v-if="!visibleProviders.length" class="model-empty">未找到服务商</div>
     </div>
-    <div v-else id="model-list" ref="list" class="model-list" role="listbox" aria-label="模型">
+    <div v-else :id="listId" ref="list" class="model-list" role="listbox" aria-label="模型">
       <button
         v-for="model in visibleModels"
         :key="model.id"
@@ -236,16 +263,16 @@ onBeforeUnmount(() => {
         tabindex="-1"
         class="model-option"
         :data-model-value="model.id"
-        :aria-selected="model.id === state.model"
+        :aria-selected="model.id === selectedId"
         :title="model.id || model.label"
         @click="choose(model.id)"
       >
         <span>{{ modelLabel(model) }}</span
-        ><Icon v-if="model.id === state.model" name="check" />
+        ><Icon v-if="model.id === selectedId" name="check" />
       </button>
       <div v-if="!visibleModels.length" class="model-empty">未找到模型</div>
     </div>
-    <div v-if="activeProvider === null" class="model-default">
+    <div v-if="!inSettings && activeProvider === null" class="model-default">
       <button type="button" class="model-option" data-model-value="" @click="choose('')">
         <span>{{ defaultModel.label }}</span><Icon v-if="!state.model" name="check" />
       </button>

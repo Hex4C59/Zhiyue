@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { activeClassifyRun, type ChatClassifyRun } from '../../shared/contracts.js';
+import type { Publication } from '../../shared/publication.js';
 import {
   translationCounts,
   type PdfTranslationBatch, type PdfTranslationBatchRequest, type PdfTranslationSnapshot,
@@ -49,6 +50,7 @@ export interface FrontendFixtureOptions {
   uiPatchError?: string;
   pdfTextLines?: Json[];
   pdfTranslation?: Json;
+  publicationApi?: (call: TranslationApiCall) => Publication | Promise<Publication>;
   papers?: FixturePaper[];
   chats?: Json[];
   // 归类接口及会话补查可延迟或丢失响应；next 使用持久化运行记录的模拟服务。
@@ -199,7 +201,7 @@ export const click = (element: any): boolean => element.dispatchEvent(new MouseE
 export async function fixture(
   t: test.TestContext,
   {
-    ui = {}, uiPatchError = '', pdfTextLines, pdfTranslation, papers: suppliedPapers, virtualLayout,
+    ui = {}, uiPatchError = '', pdfTextLines, pdfTranslation, publicationApi, papers: suppliedPapers, virtualLayout,
     chats: suppliedChats = [], classificationApi,
     translations = {
       revision: 0,
@@ -281,7 +283,7 @@ export async function fixture(
     skills: {
       count: 1,
       items: [{ name: 'paper-reading', description: '判断论文是否值得精读。' }],
-      diagnostics: [],
+      diagnostics: [] as string[],
     },
   };
   const jobs = new Map([['job-1', { id: 'job-1', title: '测试下载', status: 'running', log: 'start' }]]);
@@ -414,6 +416,7 @@ export async function fixture(
     }
     if (path === '/api/library')
       return { papers: structuredClone(papers), categories: ['01_超声', '02_模型'] };
+    if (publicationApi && /^\/api\/papers\/L\d+\/publication$/.test(path)) return publicationApi(call);
     if (path === '/api/categories' && options.method === 'POST') {
       return body.parent
         ? { category: body.parent, subcategory: `01_${body.name}` }
@@ -459,6 +462,10 @@ export async function fixture(
       return structuredClone({ ...summary, classifyRunning: (classifyRuns ?? []).some(activeClassifyRun) });
     });
     if (path === '/api/agents/pi/settings') return structuredClone(piSettings);
+    if (path === '/api/agents/pi/settings/model' && options.method === 'POST') {
+      piSettings.defaultModel = body.model;
+      return structuredClone(piSettings);
+    }
     if (path === '/api/agents/pi/settings/thinking') {
       Object.assign(piSettings.thinking, { level: body.level, default: body.level });
       return structuredClone(piSettings);

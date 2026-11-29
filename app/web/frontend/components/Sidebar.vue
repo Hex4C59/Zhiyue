@@ -96,9 +96,12 @@ async function dropPaper(event: DragEvent, row: CategoryRow): Promise<void> {
 async function focusEditor(): Promise<void> {
   await nextTick();
   const element = editor.value;
-  element?.focus();
-  element?.select();
-  element?.scrollIntoView?.({ block: 'nearest' });
+  if (!element) return;
+  element.focus();
+  element.select();
+  // 长名称全选后可能滚到末尾，重命名时从开头显示，便于从首字拖选。
+  if (editing.value) element.scrollLeft = 0;
+  element.scrollIntoView?.({ block: 'nearest' });
 }
 async function startCreate(): Promise<void> {
   if (saving.value) return;
@@ -126,6 +129,13 @@ function startRename(row: CategoryRow): void {
   draft.value = row.name.replace(/^\d+_/, '');
   closeMenu();
   void focusEditor();
+}
+function startNameSelection(event: PointerEvent): void {
+  if (event.pointerType !== 'mouse' || event.button !== 0 || event.shiftKey) return;
+  const field = event.currentTarget as HTMLInputElement;
+  // 收起已有选区后，浏览器会从按下的位置开始重新选字。
+  const start = field.selectionStart;
+  if (start !== field.selectionEnd) field.setSelectionRange(start, start);
 }
 function cancelEdit(): void {
   if (saving.value) return;
@@ -314,6 +324,7 @@ async function submitRename(row: CategoryRow): Promise<void> {
             maxlength="60"
             placeholder="文件夹名称"
             aria-label="文件夹名称"
+            @pointerdown="startNameSelection"
             @keydown.esc="cancelEdit"
             @blur="cancelEdit"
           />

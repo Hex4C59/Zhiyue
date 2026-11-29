@@ -6,6 +6,7 @@ import Sidebar from './components/Sidebar.vue';
 import PaperList from './components/PaperList.vue';
 import ReaderPane from './components/ReaderPane.vue';
 import AssistantPane from './components/AssistantPane.vue';
+import AgentSettingsDialog from './components/AgentSettingsDialog.vue';
 import DownloadPanel from './components/DownloadPanel.vue';
 import ImportPaperDialog from './components/ImportPaperDialog.vue';
 import BatchTranslationDialog from './components/BatchTranslationDialog.vue';
@@ -215,6 +216,7 @@ onBeforeUnmount(() => {
       </section>
       <DownloadPanel v-show="state.view === 'downloads'" />
     </main>
+    <AgentSettingsDialog v-if="state.agentSettingsOpen" @close="state.agentSettingsOpen = false" />
     <BatchTranslationDialog v-if="state.translationOpen" />
     <ImportPaperDialog
       v-if="state.importOpen"

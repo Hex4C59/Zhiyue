@@ -1,22 +1,29 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import Icon from './Icon.vue';
 import type { Paper } from '../lib/types';
 import { authorText, titleOf } from '../lib/content';
-import { paperPublication, rememberPublication, venueLabel } from '../lib/publication';
+import { paperPublication, publicationVenue, rememberPublication } from '../lib/publication';
 import { useWorkspace } from '../lib/workspace';
 import { paperDoi, type Publication } from '../../shared/publication.js';
 
 const props = defineProps<{ paper: Paper }>();
 const w = useWorkspace();
+const expanded = ref(false);
 const busy = ref(false);
 const error = ref('');
 const doi = computed(() => paperDoi(props.paper.doi));
 const record = computed(() => paperPublication(props.paper));
+const venue = computed(() => publicationVenue(props.paper));
+const volume = computed(() => {
+  const info = record.value;
+  if (!info?.issue) return info?.volume || '';
+  return info.volume ? `${info.volume}(${info.issue})` : `第 ${info.issue} 期`;
+});
 const citation = computed(() => {
   const info = record.value;
   const authors = info?.authors.join(', ') || authorText(props.paper);
-  const volume = [info?.volume, info?.issue && `(${info.issue})`].filter(Boolean).join('');
-  const details = [venueLabel(props.paper), info?.year || props.paper.year, volume, info?.pages].filter(Boolean).join(', ');
+  const details = [venue.value, info?.year || props.paper.year, volume.value, info?.pages].filter(Boolean).join(', ');
   return [authors, info?.title || props.paper.title || titleOf(props.paper), details,
     doi.value && `https://doi.org/${doi.value}`].filter(Boolean).join('. ');
 });
@@ -25,28 +32,60 @@ async function lookup(): Promise<void> {
   busy.value = true;
   error.value = '';
   try {
-    const data = await w.api<Publication>(`/api/papers/${encodeURIComponent(props.paper.literature_id)}/publication`);
+    const paperId = props.paper.literature_id;
+    const data = await w.api<Publication>(`/api/papers/${encodeURIComponent(paperId)}/publication`);
     rememberPublication(data);
+    if (w.currentPaper.value?.literature_id === paperId) w.toast('出版信息已更新');
   } catch (cause) { error.value = (cause as Error).message; }
   finally { busy.value = false; }
 }
 async function copy(): Promise<void> {
-  try { await navigator.clipboard.writeText(citation.value); w.toast('已复制引用'); }
-  catch { w.toast('请选择引文文本后复制。', true); }
+  try {
+    await navigator.clipboard.writeText(citation.value);
+    w.toast('已复制引文');
+  } catch {
+    expanded.value = true;
+    w.toast('请选择引文文本后复制。', true);
+  }
 }
 </script>
 <template>
-  <details class="paper-publication">
-    <summary>出版信息与引用</summary>
-    <p>{{ citation }}</p>
-    <p v-if="record">Crossref 被引 {{ record.citedBy ?? '未知' }} · 参考文献 {{ record.references ?? '未知' }}
-      · 查询于 {{ record.checkedAt.slice(0, 10) }}</p>
-    <p v-else-if="paper.publicationNote" class="muted">出版信息待查 · {{ paper.publicationNote }}</p>
-    <button class="button subtle" type="button" @click="copy">复制引用</button>
-    <button v-if="doi" class="button subtle" type="button" :disabled="busy" @click="lookup">
-      {{ busy ? '查询中…' : record ? '刷新 Crossref 数据' : '从 Crossref 补充信息' }}
-    </button>
-    <span v-else>补充来源记录中的 DOI 后可联网查询。</span>
-    <p v-if="error" role="status" class="error-text">{{ error }}</p>
-  </details>
+  <section class="paper-publication" aria-label="出版信息与引用">
+    <div class="publication-strip">
+      <div class="publication-venue" :class="{ muted: !venue }" :title="venue">
+        <Icon name="book" /><span>{{ venue || '期刊或会议待补充' }}</span>
+      </div>
+      <div class="publication-actions">
+        <button
+          v-if="doi" type="button" class="button" :class="record ? 'subtle' : 'publication-lookup'"
+          title="按 DOI 从 Crossref 查询出版信息" :aria-disabled="busy" @click="lookup"
+        >
+          <Icon name="refresh" />{{ busy ? '查询中…' : record ? '刷新信息' : '补充信息' }}
+        </button>
+        <button type="button" class="button subtle" @click="copy">复制引文</button>
+        <button
+          type="button" class="button publication-toggle" aria-label="出版详情"
+          :aria-expanded="expanded" aria-controls="publication-details" @click="expanded = !expanded"
+        >
+          详情<Icon name="chevron" />
+        </button>
+      </div>
+    </div>
+    <p v-if="error" class="publication-error error-text" role="status">{{ error }}</p>
+    <div v-show="expanded" id="publication-details" class="publication-details">
+      <p class="publication-citation">{{ citation }}</p>
+      <dl v-if="doi || record" class="publication-facts">
+        <div v-if="doi"><dt>DOI</dt><dd><code>{{ doi }}</code></dd></div>
+        <div v-if="volume"><dt>卷期</dt><dd>{{ volume }}</dd></div>
+        <div v-if="record?.pages"><dt>页码</dt><dd>{{ record.pages }}</dd></div>
+        <template v-if="record">
+          <div><dt>被引</dt><dd>{{ record.citedBy ?? '未知' }}</dd></div>
+          <div><dt>参考文献</dt><dd>{{ record.references ?? '未知' }}</dd></div>
+          <div><dt>Crossref 查询日期</dt><dd>{{ record.checkedAt.slice(0, 10) }}</dd></div>
+        </template>
+      </dl>
+      <p v-if="!record && paper.publicationNote" class="publication-note muted">{{ paper.publicationNote }}</p>
+      <p v-if="!doi" class="publication-note muted">缺少 DOI。补充来源记录后可联网查询。</p>
+    </div>
+  </section>
 </template>

@@ -461,6 +461,51 @@ test('推理过程按消息折叠显示，增量流式追加到同一条消息',
   assert.equal(workspace.state.chat.messages[0].thinking, '先核对航向。再核对样本。');
 });
 
+test('默认模型先选服务商，再选模型保存，重新打开时显示已保存的选择', async (t) => {
+  const page = await fixture(t);
+  const { workspace } = page;
+  workspace.state.status.agents.pi.models.push({ id: 'other/orbit', displayName: 'Orbit · other' });
+  workspace.state.model = 'test/sonnet';
+  const open = async () => {
+    click(page.$('#agent-settings'));
+    await until(() => page.$('#settings-model'));
+  };
+  const modelCalls = () => page.calls.filter(({ path }) => path === '/api/agents/pi/settings/model');
+  await open();
+  assert.match(page.$('#settings-model').textContent, /GPT Luna/);
+  click(page.$('#settings-model'));
+  await flush();
+  const menu = page.$('#settings-model-menu');
+  const search = page.$('#settings-model-search');
+  assert.equal(document.activeElement, search);
+  assert.equal(menu.querySelector('[data-model-value]'), null);
+  input(search, 'oth');
+  await flush();
+  assert.equal(menu.querySelectorAll('[data-provider-value]').length, 1);
+  search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await flush();
+  assert.equal(search.getAttribute('aria-label'), '搜索模型');
+  assert.equal(menu.querySelector('[data-model-value="test/sonnet"]'), null);
+  assert.equal(modelCalls().length, 0);
+  input(search, 'orbit');
+  await flush();
+  search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await until(() => /Orbit/.test(page.$('#settings-model').textContent));
+  assert.deepEqual(modelCalls().map(({ body }) => body), [{ model: 'other/orbit' }]);
+  assert.equal(workspace.state.model, 'test/sonnet');
+  assert.equal(document.activeElement, page.$('#settings-model'));
+  click(page.$('.settings-head button'));
+  await flush();
+  await open();
+  assert.match(page.$('#settings-model').textContent, /Orbit/);
+  click(page.$('#settings-model'));
+  await flush();
+  assert.ok(page.$('#settings-model-menu [data-provider-value="other"]'));
+  click(page.$('#settings-model-menu [data-provider-value="other"]'));
+  await flush();
+  assert.equal(page.$('#settings-model-menu [data-model-value="other/orbit"]').getAttribute('aria-selected'), 'true');
+});
+
 test('设置面板显示当前思考强度与压缩阈值，修改后提交接口参数', async (t) => {
   const page = await fixture(t);
   click(page.$('#agent-settings'));
@@ -485,17 +530,55 @@ test('设置面板显示当前思考强度与压缩阈值，修改后提交接�
     { enabled: true, reserveTokens: 18000, keepRecentTokens: 30000 },
   );
   assert.equal(page.piSettings.thinking.level, 'high');
-  assert.match(page.$('.settings-skills')?.textContent ?? '', /paper-reading/);
-  const beforeReload = page.calls.filter((call) => call.path === '/api/commands').length;
-  click(page.target.querySelector('.settings-skills')?.parentElement?.querySelector('.text-button'));
-  await until(() => page.calls.some((call) => call.path === '/api/agents/pi/skills/reload'));
-  await until(() => page.calls.filter((call) => call.path === '/api/commands').length > beforeReload &&
-    !page.$('.settings-check input').disabled);
   click(page.$('.settings-check input'));
   await until(() => page.piSettings.compaction.enabled === false);
   const last = page.calls.filter((call) => call.path === '/api/agents/pi/settings/compaction').at(-1);
   assert.deepEqual(last.body, { enabled: false, reserveTokens: 18000, keepRecentTokens: 30000 });
   assert.equal(page.$('#agent-settings').getAttribute('title'), '模型与密钥');
+});
+
+test('技能列表默认收起，展开后逐项查看，重新扫描会更新数量和提示', async (t) => {
+  const page = await fixture(t);
+  page.piSettings.skills.items = Array.from({ length: 12 }, (_, index) => ({
+    name: `paper-skill-${index + 1}`, description: `测试技能 ${index + 1} 的完整说明。`,
+  }));
+  click(page.$('#agent-settings'));
+  await until(() => page.$('.settings-skills-toggle'));
+  const toggle = page.$('.settings-skills-toggle');
+  const panel = page.$('#settings-skills-panel');
+  assert.match(toggle.textContent, /12 个/);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(panel.style.display, 'none');
+  click(toggle);
+  await flush();
+  const descriptions = panel.querySelectorAll('details[name="settings-skill-description"]');
+  assert.equal(descriptions.length, 12);
+  assert.equal(descriptions[0].open, false);
+  click(descriptions[0].querySelector('summary'));
+  assert.equal(descriptions[0].open, true);
+  // jsdom 支持单项的开合，同名详情的互斥由真实浏览器验证。
+  click(descriptions[0].querySelector('summary'));
+  assert.equal(descriptions[0].open, false);
+  click(descriptions[11].querySelector('summary'));
+  assert.equal(descriptions[11].open, true);
+  assert.match(descriptions[11].querySelector('p').textContent, /测试技能 12 的完整说明/);
+  click(toggle);
+  await flush();
+  page.piSettings.skills.items = [];
+  page.piSettings.skills.diagnostics = ['示例技能缺少 description。'];
+  const beforeReload = page.calls.filter((call) => call.path === '/api/commands').length;
+  click(page.$('.settings-skills-reload'));
+  await until(() => page.calls.filter((call) => call.path === '/api/commands').length > beforeReload);
+  assert.ok(page.calls.some((call) => call.path === '/api/agents/pi/skills/reload'));
+  assert.match(toggle.textContent, /0 个.*1 条扫描提示/s);
+  assert.equal(panel.style.display, 'none');
+  click(toggle);
+  await flush();
+  assert.match(panel.querySelector('.settings-skills-empty').textContent, /尚未加载技能/);
+  const diagnostics = panel.querySelector('.settings-skills-diagnostics');
+  click(diagnostics.querySelector('summary'));
+  assert.equal(diagnostics.open, true);
+  assert.match(diagnostics.textContent, /缺少 description/);
 });
 
 test('输入框唤起斜杠命令菜单，键盘与点击都能插入命令', async (t) => {

@@ -204,6 +204,13 @@ test('右键文件夹可新建子文件夹、重命名并导入 PDF', async (t) 
   assert.ok(renameInput);
   assert.equal(document.activeElement, renameInput);
   assert.equal(renameInput.value.slice(renameInput.selectionStart, renameInput.selectionEnd), '超声');
+  const startSelection = new window.PointerEvent('pointerdown', {
+    bubbles: true, cancelable: true, pointerType: 'mouse', button: 0,
+  });
+  renameInput.dispatchEvent(startSelection);
+  // 收起初始全选，保留浏览器默认的拖选行为。jsdom 不执行原生鼠标选字。
+  assert.equal(startSelection.defaultPrevented, false);
+  assert.equal(renameInput.selectionStart, renameInput.selectionEnd);
   renameInput.setSelectionRange(1, 2);
   const editMenu = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
   renameInput.dispatchEvent(editMenu);

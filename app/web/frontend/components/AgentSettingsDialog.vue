@@ -2,6 +2,7 @@
 import { computed, inject, onMounted, ref } from 'vue';
 import { json } from '../lib/content';
 import Icon from './Icon.vue';
+import ModelPicker from './ModelPicker.vue';
 import type { WorkspaceApi } from '../lib/workspace';
 
 interface ProviderInfo {
@@ -22,7 +23,6 @@ interface SettingsInfo {
   thinking?: { level?: string; available?: string[] };
   compaction?: { enabled?: boolean; reserveTokens?: number; keepRecentTokens?: number };
   skills?: {
-    count?: number;
     items?: Array<{ name: string; description: string }>;
     diagnostics?: string[];
   };
@@ -41,7 +41,6 @@ const levelLabels: Record<string, string> = {
 };
 const dialog = ref<HTMLDialogElement | null>(null);
 const info = ref<SettingsInfo>({ defaultModel: '', providers: [] });
-const defaultModel = ref('');
 const providerId = ref('');
 const key = ref('');
 const thinkingLevel = ref('');
@@ -51,7 +50,14 @@ const keepRecentTokens = ref<string | number>('');
 const loading = ref(true);
 const busy = ref('');
 const error = ref('');
+const modelError = ref('');
+const skillsOpen = ref(false);
+const skillsError = ref('');
+const skills = computed(() => info.value.skills?.items ?? []);
+const skillDiagnostics = computed(() => info.value.skills?.diagnostics ?? []);
 const modelOptions = computed(() => workspace.models.value);
+const defaultModel = computed(() => modelOptions.value.some(({ id }) => id === info.value.defaultModel)
+  ? info.value.defaultModel : '');
 const thinkingOptions = computed(() =>
   (info.value.thinking?.available || []).map((level) => ({ value: level, label: levelLabels[level] || level })),
 );
@@ -87,6 +93,8 @@ function backdrop(event: MouseEvent): void {
 async function load(): Promise<void> {
   loading.value = true;
   error.value = '';
+  modelError.value = '';
+  skillsError.value = '';
   try {
     apply(await workspace.api<SettingsInfo>('/api/agents/pi/settings'));
   } catch (err) {
@@ -97,9 +105,6 @@ async function load(): Promise<void> {
 }
 function apply(data: SettingsInfo): void {
   info.value = data;
-  defaultModel.value = modelOptions.value.some((model) => model.id === data.defaultModel)
-    ? data.defaultModel
-    : '';
   thinkingLevel.value = data.thinking?.level || '';
   compactionEnabled.value = data.compaction?.enabled !== false;
   reserveTokens.value = data.compaction?.reserveTokens ?? '';
@@ -152,18 +157,15 @@ async function removeKey(): Promise<void> {
     busy.value = '';
   }
 }
-async function saveModel(): Promise<void> {
-  if (busy.value) return;
+async function saveModel(model: string): Promise<void> {
+  if (busy.value || model === defaultModel.value || !modelOptions.value.some(({ id }) => id === model)) return;
   busy.value = 'model';
-  error.value = '';
+  modelError.value = '';
   try {
-    apply(await workspace.api<SettingsInfo>('/api/agents/pi/settings/model', json('POST', {
-      model: defaultModel.value,
-    })));
+    apply(await workspace.api<SettingsInfo>('/api/agents/pi/settings/model', json('POST', { model })));
     workspace.toast('默认模型已更新。');
   } catch (err) {
-    error.value = (err as Error).message || '无法保存默认模型。';
-    defaultModel.value = info.value.defaultModel || '';
+    modelError.value = (err as Error).message || '无法保存默认模型。';
   } finally {
     busy.value = '';
   }
@@ -226,13 +228,13 @@ async function saveCompaction(): Promise<void> {
 async function reloadSkills(): Promise<void> {
   if (busy.value) return;
   busy.value = 'skills';
-  error.value = '';
+  skillsError.value = '';
   try {
     apply(await workspace.api<SettingsInfo>('/api/agents/pi/skills/reload', json('POST', {})));
     await workspace.loadCommands();
-    workspace.toast(`已加载 ${info.value.skills?.count ?? 0} 个技能。`);
+    workspace.toast(`已加载 ${skills.value.length} 个技能。`);
   } catch (err) {
-    error.value = (err as Error).message || '无法扫描技能。';
+    skillsError.value = (err as Error).message || '无法扫描技能。';
   } finally {
     busy.value = '';
   }
@@ -278,26 +280,17 @@ async function reload(): Promise<void> {
         <template v-else>
           <section class="settings-section">
             <label class="settings-label" for="settings-model">默认模型</label>
-            <select
-              id="settings-model"
-              v-model="defaultModel"
-              :disabled="!modelOptions.length || !!busy"
-              @change="saveModel"
-            >
-              <option value="" disabled>
-                {{ modelOptions.length ? '选择模型' : '尚无可用模型' }}
-              </option>
-              <option v-for="model in modelOptions" :key="model.id" :value="model.id">
-                {{ model.label }}
-              </option>
-            </select>
-            <p class="settings-hint">
+            <ModelPicker
+              :settings-model="defaultModel" :settings-disabled="!!busy" @select-default="saveModel"
+            />
+            <p id="settings-model-hint" class="settings-hint">
               {{
                 modelOptions.length
                   ? '用于网站新会话，也会成为终端 Pi 的默认模型。'
-                  : '尚无可用模型，请先在下方配置 API 密钥或登录账号。'
+                  : '请先在下方配置 API 密钥或登录账号。'
               }}
             </p>
+            <p v-if="modelError" class="settings-error" role="alert">{{ modelError }}</p>
           </section>
           <section class="settings-section">
             <label class="settings-label" for="settings-thinking">思考强度</label>
@@ -360,26 +353,42 @@ async function reload(): Promise<void> {
               预留越大越早压缩；保留量决定压缩后仍原样保留的近期对话长度。修改后对当前会话生效。
             </p>
           </section>
-          <section class="settings-section">
-            <span class="settings-label">技能</span>
-            <ul v-if="info.skills?.items?.length" class="settings-skills">
-              <li v-for="skill in info.skills.items" :key="skill.name">
-                <strong>{{ skill.name }}</strong>
-                <span>{{ skill.description }}</span>
-              </li>
-            </ul>
-            <p v-else class="settings-hint">
-              尚未加载技能。把指令型技能放入 <code>library/.zhiyue/skills/&lt;名称&gt;/SKILL.md</code>。
-            </p>
-            <p v-if="info.skills?.diagnostics?.length" class="settings-hint">
-              {{ info.skills.diagnostics.join('；') }}
-            </p>
-            <p class="settings-hint">
-              技能只提供说明；模型按需调用 read_skill 读取，不会执行技能内的脚本。重新扫描后对新会话生效。
-            </p>
-            <button type="button" class="text-button" :disabled="!!busy" @click="reloadSkills">
-              {{ busy === 'skills' ? '正在扫描…' : '重新扫描技能' }}
-            </button>
+          <section class="settings-section" aria-label="技能">
+            <div class="settings-skills-head">
+              <button
+                type="button" class="button settings-skills-toggle" :aria-expanded="skillsOpen"
+                aria-controls="settings-skills-panel" @click="skillsOpen = !skillsOpen"
+              >
+                <span>技能</span><span class="muted">{{ skills.length }} 个</span>
+                <span v-if="skillDiagnostics.length" class="settings-skills-notice">
+                  {{ skillDiagnostics.length }} 条扫描提示
+                </span>
+                <Icon name="chevron" />
+              </button>
+              <button
+                type="button" class="button subtle settings-skills-reload" :aria-disabled="!!busy" @click="reloadSkills"
+              >
+                <Icon name="refresh" />{{ busy === 'skills' ? '正在扫描…' : '重新扫描' }}
+              </button>
+            </div>
+            <div v-show="skillsOpen" id="settings-skills-panel" class="settings-skills-panel">
+              <ul v-if="skills.length" class="settings-skills">
+                <li v-for="skill in skills" :key="skill.name">
+                  <details name="settings-skill-description">
+                    <summary><span>{{ skill.name }}</span><Icon name="chevron" /></summary>
+                    <p>{{ skill.description }}</p>
+                  </details>
+                </li>
+              </ul>
+              <p v-else class="settings-hint settings-skills-empty">
+                尚未加载技能。技能文件位于 <code>library/.zhiyue/skills/&lt;名称&gt;/SKILL.md</code>。
+              </p>
+              <details v-if="skillDiagnostics.length" class="settings-skills-diagnostics">
+                <summary>扫描提示<Icon name="chevron" /></summary>
+                <ul><li v-for="(diagnostic, index) in skillDiagnostics" :key="index">{{ diagnostic }}</li></ul>
+              </details>
+            </div>
+            <p v-if="skillsError" class="settings-error" role="alert">{{ skillsError }}</p>
           </section>
           <section class="settings-section">
             <label class="settings-label" for="settings-provider">API 密钥</label>

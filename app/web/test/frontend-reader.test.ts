@@ -3,6 +3,81 @@ import assert from 'node:assert/strict';
 import { click, fixture, flush, input, until, window } from './helpers/frontendFixture.js';
 import type { Json } from './helpers/frontendFixture.js';
 
+test('出版信息在论文标题下直接补充或复制，详情按需展开', async (t) => {
+  const doi = '10.1000/reader-publication';
+  const publication = {
+    doi, title: '测试论文', venue: 'Test Journal', authors: ['Test Author'], year: '2026',
+    volume: '42', issue: '4', pages: '335–359', citedBy: 0, references: 12, checkedAt: '2026-11-28T10:00:00Z',
+  };
+  const clipboard: string[] = [];
+  const saved = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard');
+  Object.defineProperty(window.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text: string) => { clipboard.push(text); } },
+  });
+  t.after(() => {
+    if (saved) Object.defineProperty(window.navigator, 'clipboard', saved);
+    else Reflect.deleteProperty(window.navigator, 'clipboard');
+  });
+  let retries = 0;
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  t.after(finish);
+  const page = await fixture(t, {
+    papers: [
+      { literature_id: 'L001', title: '测试论文', doi, venue: '待核实', authors: ['Test Author'], year: 2026, notes: [] },
+      { literature_id: 'L002', title: '缺少 DOI 的论文', notes: [] },
+    ],
+    publicationApi: async () => {
+      if (++retries === 1) throw new Error('Crossref 暂时不可用');
+      await pending;
+      return publication;
+    },
+  });
+  assert.equal(page.$('.paper-publication'), null);
+  click(page.$('[data-paper="L001"]'));
+  await flush();
+  const section = page.$('.paper-publication') as HTMLElement;
+  const details = page.$('#publication-details');
+  const lookup = page.$('.publication-lookup');
+  const toggle = page.$('.publication-toggle');
+  const copy = [...section.querySelectorAll<HTMLButtonElement>('button')]
+    .find((button) => button.textContent?.trim() === '复制引文')!;
+  assert.equal(section.previousElementSibling?.id, 'reader-header');
+  assert.equal(section.nextElementSibling?.id, 'reader-toolbar');
+  assert.match(section.textContent, /期刊或会议待补充/);
+  assert.equal(details.style.display, 'none');
+  click(copy);
+  assert.match(clipboard[0], /10\.1000\/reader-publication/);
+  assert.doesNotMatch(clipboard[0], /待核实|待补充/);
+  click(lookup);
+  await until(() => page.$('.publication-error'));
+  assert.match(page.$('.publication-error').textContent, /Crossref 暂时不可用/);
+  click(lookup);
+  await until(() => lookup.getAttribute('aria-disabled') === 'true');
+  click(lookup);
+  assert.equal(retries, 2);
+  finish();
+  await until(() => page.$('.publication-venue').textContent.includes('Test Journal'));
+  assert.equal(page.$('.publication-error'), null);
+  assert.match(page.$('[data-paper="L001"]').textContent, /Test Journal/);
+  click(copy);
+  assert.match(clipboard[1], /Test Journal, 2026, 42\(4\), 335–359/);
+  click(toggle);
+  await flush();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(details.style.display, '');
+  assert.match(details.textContent, /Crossref 查询日期\s*2026-11-28/);
+  assert.match(details.textContent, /被引\s*0/);
+  click(page.$('[data-paper="L002"]'));
+  await flush();
+  assert.equal(page.$('.publication-lookup'), null);
+  assert.equal(page.$('.publication-toggle').getAttribute('aria-expanded'), 'false');
+  click(page.$('.publication-toggle'));
+  await flush();
+  assert.match(page.$('#publication-details').textContent, /缺少 DOI/);
+});
+
 test('Vue 阅读区保留 PDF 文字层与复制内容，其他面板更新不重建选中页', async (t) => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
