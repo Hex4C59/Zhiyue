@@ -354,7 +354,7 @@ test('本地HTTP服务提供目录、PDF范围读取和上传，拒绝跨站与�
   response = await fetch(base + '/api/uploads', {
     method: 'POST', headers: { 'X-Filename': filename, 'Content-Type': 'application/octet-stream' }, body: '待解释的文字',
   });
-  assert.equal(response.status, 201);
+  assert.equal(response.status, 201, await response.clone().text());
   const attachment = await readJson<UploadResponse>(response);
   assert.equal(attachment.name, '附件.txt'); assert.equal(attachment.path, undefined);
   response = await fetch(base + '/api/uploads/' + attachment.id);

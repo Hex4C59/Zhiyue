@@ -26,6 +26,8 @@ export class UploadService {
 
   constructor(private readonly stateDir: string, root = path.resolve(stateDir, '../..')) {
     this.root = fs.realpathSync.native(root);
+    // Windows 临时目录可经短路径访问，生成相对路径时两端使用同一实际路径。
+    this.stateDir = fs.realpathSync.native(stateDir);
     this.files = libraryDbSync<UploadRecord[]>(this.root, 'uploads.read').map(record => ({
       ...record, path: path.resolve(this.root, record.path),
     }));
