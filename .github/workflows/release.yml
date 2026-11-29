@@ -105,9 +105,13 @@ jobs:
           }
           $signature = (Get-Content -LiteralPath $signaturePath -Raw).Trim()
           $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$($installer.Name)"
+          $notes = "Zhiyue $($env:VERSION)"
+          if ($env:VERSION -eq '0.2.0') {
+            $notes += '。旧文献库升级前请等待任务结束并备份，首次打开前需用新版随包工具离线迁移。详见 GitHub 发布页。'
+          }
           $manifest = [ordered]@{
             version = $env:VERSION
-            notes = "Zhiyue $($env:VERSION)"
+            notes = $notes
             pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
             platforms = [ordered]@{
               'windows-x86_64' = [ordered]@{
@@ -134,6 +138,8 @@ jobs:
             Zhiyue ${{ env.VERSION }}
 
             由 GitHub Actions 构建并签名的 Windows 安装包。
+
+            ${{ env.VERSION == '0.2.0' && '本版统一使用每库 SQLite，保留翻译历史，支持管理自定义技能并改善论文表格解析。旧库升级请先等待任务结束、退出应用并备份，再按[迁移与恢复说明](https://github.com/Hex4C59/Zhiyue/blob/v0.2.0/app/downloader/SQLite迁移.md)完成离线转换。' || '' }}
           files: |
             app/desktop/src-tauri/target/release/bundle/nsis/Zhiyue_${{ env.VERSION }}_x64-setup.exe
             app/desktop/src-tauri/target/release/bundle/nsis/Zhiyue_${{ env.VERSION }}_x64-setup.exe.sig
