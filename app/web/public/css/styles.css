@@ -471,6 +471,11 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
 .translation-batch progress { width:100%; height:7px; accent-color:var(--accent); }
 .translation-counts { display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:8px; font-size:11px; }
 .translation-batch-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.translation-delete-summary {
+  display:grid; grid-template-columns:auto minmax(0,1fr); align-items:baseline; gap:4px 12px;
+  padding:9px 12px; background:var(--field); border-radius:7px; font-size:12px;
+}
+.translation-delete-summary strong { font-weight:500; color:var(--text); overflow-wrap:anywhere; }
 .translation-batch-actions .button { padding:6px 10px; font-size:11px; }
 .translation-batch-details { margin-top:10px; }
 .translation-batch-details>summary { cursor:pointer; font-size:12px; color:var(--muted); padding:4px 0; }

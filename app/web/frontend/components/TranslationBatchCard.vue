@@ -6,6 +6,7 @@ import TranslationJobRow from './TranslationJobRow.vue';
 import VirtualList from './VirtualList.vue';
 
 const props = defineProps<{ batch: PdfTranslationBatch }>();
+const emit = defineEmits<{ requestDelete: [batch: PdfTranslationBatch, trigger: HTMLButtonElement] }>();
 const w = useWorkspace();
 const state = w.state;
 const jobs = computed(() => w.batchJobs(props.batch));
@@ -45,7 +46,7 @@ watch(() => state.translationBatchId, (id) => {
         @click="w.retryTranslationBatch(batch)">重试未完成</button>
       <button v-if="!counts.queued && !counts.running" type="button" class="button subtle"
         :disabled="state.translationCancelling.has(batch.id)" :data-translation-delete="batch.id"
-        @click="w.deleteTranslationBatch(batch)">删除批次记录</button>
+        @click="emit('requestDelete', batch, $event.currentTarget as HTMLButtonElement)">删除批次记录</button>
     </div>
     <details :open="expanded" class="translation-batch-details"
       @toggle="expanded = ($event.target as HTMLDetailsElement).open">

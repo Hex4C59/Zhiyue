@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import {
-  activeTranslationJob, PDF_TRANSLATION_CONCURRENCY, PDF_TRANSLATION_MAX_BATCH, type PdfTranslationJob,
+  activeTranslationJob, PDF_TRANSLATION_CONCURRENCY, PDF_TRANSLATION_MAX_BATCH,
+  type PdfTranslationBatch, type PdfTranslationJob,
 } from '../../shared/pdfTranslation';
 import { titleOf } from '../lib/content';
 import { translatablePaper } from '../lib/workspaceTranslations';
 import { useWorkspace } from '../lib/workspace';
+import ConfirmDialog from './ConfirmDialog.vue';
 import Icon from './Icon.vue';
 import TranslationBatchCard from './TranslationBatchCard.vue';
 import TranslationJobRow from './TranslationJobRow.vue';
@@ -33,7 +35,32 @@ const validModel = computed(() => !state.translationModel ||
 const canSubmit = computed(() => state.translationReady && state.translationSnapshot.engineAvailable &&
   !!w.translationModelOption.value && validModel.value && state.translationSelected.size > 0 &&
   !state.translationSubmitting);
+const deleteTarget = ref<PdfTranslationBatch | null>(null);
+const deleting = ref(false);
+const historyTab = ref<HTMLButtonElement>();
+let deleteTrigger: HTMLButtonElement | undefined;
 let opener: HTMLElement | null = null;
+
+function requestDelete(batch: PdfTranslationBatch, trigger: HTMLButtonElement): void {
+  deleteTrigger = trigger;
+  deleteTarget.value = batch;
+}
+async function closeDelete(): Promise<void> {
+  deleteTarget.value = null;
+  await nextTick();
+  (deleteTrigger?.isConnected ? deleteTrigger : historyTab.value)?.focus();
+  deleteTrigger = undefined;
+}
+async function confirmDelete(): Promise<void> {
+  if (!deleteTarget.value || deleting.value) return;
+  deleting.value = true;
+  try {
+    await w.deleteTranslationBatch(deleteTarget.value);
+  } finally {
+    deleting.value = false;
+    await closeDelete();
+  }
+}
 
 function close(): void { state.translationOpen = false; }
 function keydown(event: KeyboardEvent): void {
@@ -79,7 +106,7 @@ onBeforeUnmount(() => { if (opener?.isConnected) opener.focus(); });
       <button type="button" class="button subtle" :class="{ active: state.translationMode === 'new' }"
         :aria-pressed="state.translationMode === 'new'" data-translation-new
         @click="state.translationMode = 'new'">新建批次</button>
-      <button type="button" class="button subtle" :class="{ active: state.translationMode === 'tasks' }"
+      <button ref="historyTab" type="button" class="button subtle" :class="{ active: state.translationMode === 'tasks' }"
         :aria-pressed="state.translationMode === 'tasks'" data-translation-history
         @click="state.translationMode = 'tasks'">翻译任务</button>
     </div>
@@ -140,7 +167,7 @@ onBeforeUnmount(() => { if (opener?.isConnected) opener.focus(); });
     </form>
     <div v-else class="translation-task-body" aria-label="翻译批次与逐篇进度">
       <p v-if="state.translationLoading" class="muted translation-refreshing">正在更新任务…</p>
-      <TranslationBatchCard v-for="batch in batches" :key="batch.id" :batch="batch" />
+      <TranslationBatchCard v-for="batch in batches" :key="batch.id" :batch="batch" @request-delete="requestDelete" />
       <section v-if="singles.length" class="translation-batch">
         <h3>单篇翻译</h3>
         <VirtualList class="translation-job-list" aria-label="单篇翻译进度"
@@ -152,4 +179,12 @@ onBeforeUnmount(() => { if (opener?.isConnected) opener.focus(); });
       <p class="translation-help">关闭此窗口后，队列仍会继续处理。</p>
     </div>
   </dialog>
+  <ConfirmDialog v-if="deleteTarget" title="删除这批翻译记录？" message="删除后仍可在阅读页打开已生成的译本。"
+    confirm-label="删除记录" danger :busy="deleting" @cancel="closeDelete" @confirm="confirmDelete"
+    @keydown.esc.stop.prevent="!deleting && closeDelete()">
+    <span class="translation-delete-summary">
+      <span>翻译模型</span><strong>{{ deleteTarget.model }}</strong>
+      <span>批次范围</span><strong>{{ deleteTarget.counts.total }} 篇文献</strong>
+    </span>
+  </ConfirmDialog>
 </template>

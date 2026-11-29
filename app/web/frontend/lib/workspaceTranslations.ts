@@ -346,7 +346,6 @@ export function createWorkspaceTranslationActions({
 
   async function deleteTranslationBatch(batch: PdfTranslationBatch): Promise<void> {
     if (batch.counts.queued || batch.counts.running || state.translationCancelling.has(batch.id)) return;
-    if (!window.confirm(`删除 ${batch.model} 的这一批翻译记录（${batch.counts.total} 篇）？已生成的译本会保留。`)) return;
     state.translationCancelling.add(batch.id);
     state.translationError = '';
     try {

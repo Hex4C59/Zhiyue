@@ -16,6 +16,8 @@ const activeModel = computed(() => state.translationModel || status.value?.model
 const base = computed(() => `/api/papers/${endpoint(props.paperId)}/translation`);
 const result = computed(() => status.value?.result);
 const job = computed(() => status.value?.job);
+const interrupted = computed(() => job.value?.status === 'failed' && job.value.stage === '上次翻译中断');
+const readerError = computed(() => failure.value || (!interrupted.value && job.value?.error));
 const active = computed(() => activeTranslationJob(job.value));
 const cancellable = computed(() => job.value?.status === 'queued' || job.value?.status === 'running');
 // 排队时 key 可以为空，准备生成后也可能变化；提交与完成始终按稳定的任务编号关联。
@@ -156,8 +158,7 @@ onBeforeUnmount(() => {
         正文发送至 {{ activeModel }}
       </span>
     </template>
-    <span v-if="failure || job?.error" class="error-text pdf-translation-error" role="status">
-      {{ failure || job?.error }}
-    </span>
+    <span v-if="readerError" class="error-text pdf-translation-error" role="status">{{ readerError }}</span>
+    <span v-else-if="interrupted && !result" class="pdf-translation-detail" role="status">上次翻译中断</span>
   </div>
 </template>

@@ -435,23 +435,38 @@ test('汇总分别展示成功、跳过、失败和取消，取消收尾后只�
 });
 
 test('删除历史批次需要确认，取消后仍可查看逐篇记录', async (t) => {
-  let approved = false;
-  t.mock.method(window, 'confirm', (message: string) => {
-    assert.match(message, /2 篇/);
-    return approved;
-  });
-  const page = await translationFixture(t, {
+  t.mock.method(window, 'confirm', () => assert.fail('应使用知阅确认框'));
+  const pending = deferred<void>();
+  const calls = () => page.calls.filter(({ path }) => path.endsWith('/delete'));
+  const page: Page = await translationFixture(t, {
     translations: history(['cancelled', 'failed']),
-    translationApi: async ({ path }, next) => path.endsWith('/delete') ? { ...emptySnapshot(), revision: 1 } : next(),
+    translationApi: async ({ path }, next) => {
+      if (!path.endsWith('/delete')) return next();
+      await pending.promise;
+      return { ...emptySnapshot(), revision: 1 };
+    },
   });
   await openTasks(page);
   const remove = page.$('[data-translation-delete="history-batch"]');
   click(remove);
-  assert.equal(page.calls.some(({ path }) => path.endsWith('/delete')), false);
+  await until(() => !!page.$('.confirm-dialog[open]'));
+  assert.match(page.$('.confirm-dialog').textContent, /test\/sonnet/);
+  assert.match(page.$('.confirm-dialog').textContent, /2 篇文献/);
+  const cancel = page.$('.confirm-actions .subtle');
+  assert.equal(document.activeElement, cancel);
+  click(cancel);
+  await until(() => !page.$('.confirm-dialog'));
+  assert.equal(document.activeElement, remove);
+  assert.equal(calls().length, 0);
   assert.ok(batch(page));
-  approved = true;
   click(remove);
-  await until(() => !batch(page));
+  await until(() => !!page.$('[data-confirm-accept]'));
+  click(page.$('[data-confirm-accept]'));
+  await until(() => page.$('[data-confirm-accept]').disabled);
+  assert.equal(calls().length, 1);
+  pending.resolve();
+  await until(() => !batch(page) && !page.$('.confirm-dialog'));
+  assert.equal(document.activeElement, page.$('[data-translation-history]'));
   assert.match(page.$('.translation-task-body').textContent, /暂无翻译任务/);
 });
 
@@ -752,6 +767,26 @@ test('单篇 key 为空的排队任务以任务编号关联完成结果，仍自
   const requests = page.calls.filter(({ path, method }) => path === singlePath && method === 'POST');
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].body, { model: 'test/luna' });
+});
+
+test('历史中断在无译本时显示普通提示，有可用译本时可直接导出', async (t) => {
+  const old = {
+    key: 'b'.repeat(64), sourceHash: 'c'.repeat(64), model: 'test/luna',
+    completedAt: '2026-11-20T00:00:00.000Z', sections: 3, images: 1,
+  };
+  const job = { ...history(['failed']).jobs[0], stage: '上次翻译中断', error: '可手动重试翻译。' };
+  const pdfTranslation: Json = { engineAvailable: true, model: 'test/luna', result: null, job, updateAvailable: false };
+  const page = await translationFixture(t, { pdfTranslation });
+  click(page.$('[data-paper="L001"]'));
+  await until(() => page.$('.pdf-translation-bar')?.textContent.includes('上次翻译中断'));
+  assert.equal(page.$('.pdf-translation-error'), null);
+  pdfTranslation.result = old;
+  click(page.$('[data-paper="L002"]'));
+  await flush();
+  click(page.$('[data-paper="L001"]'));
+  await until(() => !!page.$('.pdf-translation-download'));
+  assert.doesNotMatch(page.$('.pdf-translation-bar').textContent, /可手动重试翻译|上次翻译中断/);
+  assert.equal(page.$('.pdf-translation-error'), null);
 });
 
 test('单篇重新生成以空 key 排队时取消，保留旧译本正文、中文模式与导出链接', async (t) => {
