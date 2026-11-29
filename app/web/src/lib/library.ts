@@ -197,7 +197,14 @@ export class Library {
           if ((await lstat(sourcePath)).isSymbolicLink()) throw statusError('侧车不能是链接', 403);
           const source = JSON.parse((await readFile(sourcePath, 'utf8')).replace(/^\uFEFF/, '')) as {
             display_title_zh?: unknown;
+            publication_metadata?: { venue?: unknown; pages?: unknown };
           };
+          // 旧索引尚未收录侧车内嵌的会议信息；首次打开即可离线显示。
+          const metadata = source.publication_metadata;
+          if ((!record.venue || record.venue === '待核实') && typeof metadata?.venue === 'string') {
+            record.venue = metadata.venue.trim();
+          }
+          if (!record.citationPages && typeof metadata?.pages === 'string') record.citationPages = metadata.pages.trim();
           titleZh = typeof source.display_title_zh === 'string' && source.display_title_zh
             ? source.display_title_zh
             : titleZh;

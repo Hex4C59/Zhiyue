@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath, stat } from
 import os from 'node:os';
 import path from 'node:path';
 import { Library } from '../src/lib/library.js';
+import { resolvePython, runCli } from '../src/lib/python.js';
 
 // 索引记录只声明测试实际用到的字段；未列出的字段由服务端原样透传。
 interface FixtureRecord {
@@ -74,6 +75,29 @@ test('catalog enrichment and user-only reading persistence; refresh sees catalog
   seed(library.root, 'catalog', { records });
   assert.equal((await library.getLibrary()).stats.total, 2);
   await library.refresh(); assert.equal((await library.getLibrary()).stats.total, 2);
+});
+
+test('旧索引能显示来源会议，手动补充经冷启动和索引重建仍可读取', async t => {
+  const { root, library, file, source, put, records } = await fixture(t);
+  const doi = '10.18653/v1/2024.findings-acl.931';
+  await put('README.md', `| L001 | 2024 | Ma | [emotion2vec](<${file}>) |`);
+  await put(source, JSON.stringify({ literature_id: 'L001', doi, pdf_pages: 14,
+    publication_metadata: { venue: 'Findings of ACL 2024', pages: '15747–15760' } }));
+  seed(root, 'catalog', { records: [{ ...records[0], doi, venue: '待核实' }] });
+  const before = await library.getPaper('L001');
+  assert.equal(before?.venue, 'Findings of ACL 2024');
+  assert.equal(before?.citationPages, '15747–15760');
+  const publication = { doi, title: 'emotion2vec', venue: 'Updated venue', authors: ['Ma'], year: '2024',
+    pages: '15747–15760', volume: '', issue: '', checkedAt: '2026-11-28T12:00:00Z', citedBy: 0, references: 12 };
+  const loadCold = () => new Library({ root, stateDir: library.stateDir }).getPaper('L001');
+  libraryDbSync(root, 'publication.save', { id: 'L001', source, publication });
+  assert.deepEqual(JSON.parse(await readFile(path.join(root, source), 'utf8')).Crossref出版信息, publication);
+  assert.deepEqual((await loadCold())?.publication, publication);
+  await runCli({ root, python: resolvePython(), args: ['catalog'] });
+  const rebuilt = await loadCold();
+  assert.deepEqual(rebuilt?.publication, publication);
+  assert.equal(rebuilt?.pages, 14);
+  assert.equal(rebuilt?.citationPages, '15747–15760');
 });
 
 test('跨目录版本及来源记录在各自文件夹可见，同一篇在父目录只计一次', async t => {

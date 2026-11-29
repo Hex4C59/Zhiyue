@@ -6,7 +6,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'downloader'))
 from categories import library_lock
-from common import atomic_text
+from common import atomic_text, load, normalize_doi, save
+from library import md_rows, pick, publication_time
 import library_db as database
 import library_records as records
 
@@ -32,7 +33,52 @@ def save_note(root, payload):
         return {'saved': True}
 
 
+def save_publication(root, payload):
+    paper_id, pub = payload['id'], payload['publication']
+    doi = normalize_doi(pub['doi'])
+    with database.transaction(root) as db:
+        row = db.execute('SELECT details FROM catalog_papers WHERE id=?', (paper_id,)).fetchone()
+        paper = json.loads(row[0]) if row else {}
+        source = paper.get('source_record')
+        if not source or source != payload['source'] or not doi or doi != paper.get('doi'):
+            raise ValueError('文献的 DOI 或主来源已变更，请刷新列表。')
+        path = root / source
+        if (not path.is_relative_to(root / 'papers') or not path.name.endswith('.来源.json') or
+                path.resolve(strict=True) != path or not path.is_file()):
+            raise ValueError('文献来源路径无效。')
+        data = load(path)
+        indexed = md_rows(root).get(paper_id, {}).get('pdfs', [])
+        if ((indexed and indexed[0][1] != root / paper['file']) or
+                pick(data, '文献编号', 'literature_id', default=paper_id) != paper_id or
+                normalize_doi(pick(data, 'DOI', 'doi')) != doi):
+            raise ValueError('来源记录已变更，请重建索引后重试。')
+        previous = data.get('Crossref出版信息')
+        if isinstance(previous, dict) and previous.get('doi') == doi and publication_time(previous) > publication_time(pub):
+            pub = previous
+        data['Crossref出版信息'] = pub
+        data.pop('出版信息待查原因', None)
+        save(path, data)
+        # 同编号的其他版本可能已有更新的快照，与 catalog 重建时的选择一致。
+        latest = pub
+        for position, text in db.execute('SELECT position,details FROM catalog_versions WHERE paper_id=?', (paper_id,)):
+            version = json.loads(text)
+            if version.get('source_record') == source:
+                version['publication'] = pub
+                version.pop('publicationNote', None)
+                db.execute('UPDATE catalog_versions SET details=? WHERE paper_id=? AND position=?',
+                           (records.encode(version), paper_id, position))
+            other = version.get('publication')
+            if isinstance(other, dict) and other.get('doi') == doi and publication_time(other) > publication_time(latest):
+                latest = other
+        paper['publication'] = latest
+        paper.pop('publicationNote', None)
+        db.execute('UPDATE catalog_papers SET details=? WHERE id=?', (records.encode(paper), paper_id))
+        return latest
+
+
 def execute(root, operation, payload):
+    if operation == 'publication.save':
+        return save_publication(root, payload)
     if operation == 'note.save':
         return save_note(root, payload)
     if operation == 'init':

@@ -28,7 +28,8 @@ test('出版信息在论文标题下直接补充或复制，详情按需展开',
       { literature_id: 'L001', title: '测试论文', doi, venue: '待核实', authors: ['Test Author'], year: 2026, notes: [] },
       { literature_id: 'L002', title: '缺少 DOI 的论文', notes: [] },
     ],
-    publicationApi: async () => {
+    publicationApi: async ({ method }) => {
+      assert.equal(method, 'POST');
       if (++retries === 1) throw new Error('Crossref 暂时不可用');
       await pending;
       return publication;
@@ -76,6 +77,22 @@ test('出版信息在论文标题下直接补充或复制，详情按需展开',
   click(page.$('.publication-toggle'));
   await flush();
   assert.match(page.$('#publication-details').textContent, /缺少 DOI/);
+});
+
+test('已有会议名和引文页码时可离线查看并刷新', async t => {
+  const page = await fixture(t, { papers: [{
+    literature_id: 'L028', title: 'emotion2vec', doi: '10.18653/v1/2024.findings-acl.931',
+    venue: 'Findings of ACL 2024', citationPages: '15747–15760', pages: 14, notes: [],
+  }] });
+  click(page.$('[data-paper="L028"]'));
+  await flush();
+  assert.match(page.$('[data-paper="L028"]').textContent, /Findings of ACL 2024/);
+  assert.match(page.$('.publication-strip').textContent, /Findings of ACL 2024/);
+  assert.match(page.$('.publication-strip').textContent, /刷新信息/);
+  click(page.$('.publication-toggle'));
+  await flush();
+  assert.match(page.$('.publication-facts').textContent, /页码\s*15747–15760/);
+  assert.doesNotMatch(page.$('.publication-facts').textContent, /Crossref 查询日期/);
 });
 
 test('Vue 阅读区保留 PDF 文字层与复制内容，其他面板更新不重建选中页', async (t) => {

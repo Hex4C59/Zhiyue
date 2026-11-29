@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { redact } from './lib/store.js';
+import { libraryDb } from './lib/libraryDb.js';
 import { lookupPublication } from './lib/publication.js';
 import { Library } from './lib/library.js';
 import { JobManager } from './lib/jobs.js';
@@ -347,10 +348,16 @@ async function handleLibraryAndJobRoutes(
     }
   }
   const publication = /^\/api\/papers\/(L\d+)\/publication$/.exec(route);
-  if (method === 'GET' && publication) {
+  if (method === 'POST' && publication) {
     const paper = await library.getPaper(publication[1]!);
     if (!paper) throw error('文献不存在。', 404);
-    json(res, await lookupPublication(paper.doi));
+    if (!paper.source_record) throw error('请先补上这篇文献的主来源记录，再刷新出版信息。', 409);
+    const snapshot = await lookupPublication(paper.doi);
+    const saved = await libraryDb(root, 'publication.save', {
+      id: paper.id, source: paper.source_record, publication: snapshot,
+    });
+    await library.refresh();
+    json(res, saved);
     return true;
   }
   const preview = /^\/api\/papers\/(L\d+)\/(preview|text-layer)$/.exec(route);

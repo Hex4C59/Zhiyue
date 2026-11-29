@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json,re,urllib.parse
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from common import load,save,atomic_text,csv_text,normalize_doi,sha256,rel,within,now,safe_url,meta
 
@@ -36,7 +37,13 @@ def normalize_source(root,path,data,fallback_id=''):
  if not file.exists():
   possible=path.with_name(path.name.removesuffix('.来源.json')+'.pdf')
   if possible.exists():file=possible
- return {'literature_id':lid,'title':pick(data,'题名','英文题名','title',default='待核实'),'doi':normalize_doi(pick(data,'DOI','doi',default='')),'authors':pick(data,'作者','authors','作者_原清单',default=[]),'year':pick(data,'年份','year','对应期刊出版年',default='待核实'),'venue':pick(data,'期刊或会议','期刊','venue','期刊_原清单',default='待核实'),'version':pick(data,'归档版本','版本','version',default='待核实'),'document_type':pick(data,'文献类型','document_type',default='待核实'),'file':rel(root,file) if file.exists() else None,'source_record':rel(root,path),'pages':pick(data,'PDF页数','pdf_pages'),'sha256':str(pick(data,'SHA-256','SHA256','sha256',default='')).casefold() or None,'source_url':safe_url(pick(data,'来源URL','来源','pdf_url','source_url',default='')),'downloaded_date':pick(data,'下载日期','downloaded_date',default='待核实'),'file_exists':file.exists(),'format':file.suffix.lstrip('.').upper() if file.exists() else 'unknown'}
+ metadata=data.get('publication_metadata')
+ metadata=metadata if isinstance(metadata,dict) else {}
+ venues=(data.get(key) for key in ('期刊或会议','期刊','venue','期刊_原清单'))
+ venue=next((v.strip() for v in (*venues,metadata.get('venue')) if isinstance(v,str) and v.strip() not in ('','待核实')), '待核实')
+ citation_pages=metadata.get('pages')
+ return {'citationPages':citation_pages.strip() if isinstance(citation_pages,str) else '',
+         'literature_id':lid,'title':pick(data,'题名','英文题名','title',default='待核实'),'doi':normalize_doi(pick(data,'DOI','doi',default='')),'authors':pick(data,'作者','authors','作者_原清单',default=[]),'year':pick(data,'年份','year','对应期刊出版年',default='待核实'),'venue':venue,'version':pick(data,'归档版本','版本','version',default='待核实'),'document_type':pick(data,'文献类型','document_type',default='待核实'),'file':rel(root,file) if file.exists() else None,'source_record':rel(root,path),'pages':pick(data,'PDF页数','pdf_pages'),'sha256':str(pick(data,'SHA-256','SHA256','sha256',default='')).casefold() or None,'source_url':safe_url(pick(data,'来源URL','来源','pdf_url','source_url',default='')),'downloaded_date':pick(data,'下载日期','downloaded_date',default='待核实'),'file_exists':file.exists(),'format':file.suffix.lstrip('.').upper() if file.exists() else 'unknown'}
 
 class ArchiveDigests:
  """仅在归档的库写锁内使用。缓存缺失或损坏时从原文件重建。"""
@@ -70,6 +77,11 @@ class ArchiveDigests:
   active={r['file'] for r in records if r.get('file_exists')}
   entries={k:v for k,v in self.current.items() if k in active}
   if entries!=self.previous:save(self.path,entries)
+
+
+def publication_time(pub):
+ try:return datetime.fromisoformat(str(pub.get('checkedAt','')).replace('Z','+00:00')).astimezone(timezone.utc)
+ except (ValueError,OverflowError):return datetime.min.replace(tzinfo=timezone.utc)
 
 
 def build(root,hash_files=True,write=True,*,archive_digests=None,locked=False):
@@ -114,7 +126,7 @@ def build(root,hash_files=True,write=True,*,archive_digests=None,locked=False):
    primary['sha256']=actual;primary['bytes']=(root/primary['file']).stat().st_size
   # 同一 DOI 的归档版本共用最近的出版登记，不改变 README 指定的主版本。
   snapshots=[v['publication'] for v in variants if v.get('publication') and v['doi']==primary['doi']]
-  if snapshots:primary['publication']=max(snapshots,key=lambda pub:str(pub.get('checkedAt','')))
+  if snapshots:primary['publication']=max(snapshots,key=publication_time)
   primary['metadata_status']='existing_source_record' if primary.get('source_record') else 'index_only_unverified';primary['versions']=variants;primary['indexed_in_readme']=bool(row);records.append(primary)
  duplicates=defaultdict(list)
  for r in records:

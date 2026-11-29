@@ -15,6 +15,7 @@ const error = ref('');
 const doi = computed(() => paperDoi(props.paper.doi));
 const record = computed(() => paperPublication(props.paper));
 const venue = computed(() => publicationVenue(props.paper));
+const pages = computed(() => record.value?.pages || props.paper.citationPages);
 const volume = computed(() => {
   const info = record.value;
   if (!info?.issue) return info?.volume || '';
@@ -23,7 +24,7 @@ const volume = computed(() => {
 const citation = computed(() => {
   const info = record.value;
   const authors = info?.authors.join(', ') || authorText(props.paper);
-  const details = [venue.value, info?.year || props.paper.year, volume.value, info?.pages].filter(Boolean).join(', ');
+  const details = [venue.value, info?.year || props.paper.year, volume.value, pages.value].filter(Boolean).join(', ');
   return [authors, info?.title || props.paper.title || titleOf(props.paper), details,
     doi.value && `https://doi.org/${doi.value}`].filter(Boolean).join('. ');
 });
@@ -33,7 +34,8 @@ async function lookup(): Promise<void> {
   error.value = '';
   try {
     const paperId = props.paper.literature_id;
-    const data = await w.api<Publication>(`/api/papers/${encodeURIComponent(paperId)}/publication`);
+    const url = `/api/papers/${encodeURIComponent(paperId)}/publication`;
+    const data = await w.api<Publication>(url, { method: 'POST' });
     rememberPublication(data);
     if (w.currentPaper.value?.literature_id === paperId) w.toast('出版信息已更新');
   } catch (cause) { error.value = (cause as Error).message; }
@@ -57,10 +59,10 @@ async function copy(): Promise<void> {
       </div>
       <div class="publication-actions">
         <button
-          v-if="doi" type="button" class="button" :class="record ? 'subtle' : 'publication-lookup'"
+          v-if="doi" type="button" class="button" :class="record || venue ? 'subtle' : 'publication-lookup'"
           title="按 DOI 从 Crossref 查询出版信息" :aria-disabled="busy" @click="lookup"
         >
-          <Icon name="refresh" />{{ busy ? '查询中…' : record ? '刷新信息' : '补充信息' }}
+          <Icon name="refresh" />{{ busy ? '查询中…' : record || venue ? '刷新信息' : '补充信息' }}
         </button>
         <button type="button" class="button subtle" @click="copy">复制引文</button>
         <button
@@ -74,10 +76,10 @@ async function copy(): Promise<void> {
     <p v-if="error" class="publication-error error-text" role="status">{{ error }}</p>
     <div v-show="expanded" id="publication-details" class="publication-details">
       <p class="publication-citation">{{ citation }}</p>
-      <dl v-if="doi || record" class="publication-facts">
+      <dl v-if="doi || record || pages" class="publication-facts">
         <div v-if="doi"><dt>DOI</dt><dd><code>{{ doi }}</code></dd></div>
         <div v-if="volume"><dt>卷期</dt><dd>{{ volume }}</dd></div>
-        <div v-if="record?.pages"><dt>页码</dt><dd>{{ record.pages }}</dd></div>
+        <div v-if="pages"><dt>页码</dt><dd>{{ pages }}</dd></div>
         <template v-if="record">
           <div><dt>被引</dt><dd>{{ record.citedBy ?? '未知' }}</dd></div>
           <div><dt>参考文献</dt><dd>{{ record.references ?? '未知' }}</dd></div>
