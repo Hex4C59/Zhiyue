@@ -106,8 +106,8 @@ jobs:
           $signature = (Get-Content -LiteralPath $signaturePath -Raw).Trim()
           $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$($installer.Name)"
           $notes = "Zhiyue $($env:VERSION)"
-          if ($env:VERSION -eq '0.2.2') {
-            $notes += '。支持编辑阅读笔记、删除已结束的翻译批次记录，修复旧库迁移校验。'
+          if ($env:VERSION -eq '0.2.3') {
+            $notes += '。手动刷新的出版信息随文献库保存，并改进翻译历史删除确认和中断提示。'
           }
           $manifest = [ordered]@{
             version = $env:VERSION
@@ -139,7 +139,10 @@ jobs:
 
             由 GitHub Actions 构建并签名的 Windows 安装包。
 
-            ${{ env.VERSION == '0.2.2' && '本版支持编辑阅读笔记、删除已结束的翻译批次记录，并修复旧库迁移中的批次成员校验。从 v0.1.x 升级的用户请参阅[迁移与恢复说明](https://github.com/Hex4C59/Zhiyue/blob/v0.2.2/app/downloader/SQLite迁移.md)。' || '' }}
+            手动刷新的出版信息随文献库保存。旧来源记录中的期刊或会议及引文页码可离线查看。
+            删除翻译批次历史时可在确认框中核对模型和篇数。翻译中断后仍可打开和导出已有译本。
+
+            [完整变更记录](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md)
           files: |
             app/desktop/src-tauri/target/release/bundle/nsis/Zhiyue_${{ env.VERSION }}_x64-setup.exe
             app/desktop/src-tauri/target/release/bundle/nsis/Zhiyue_${{ env.VERSION }}_x64-setup.exe.sig
