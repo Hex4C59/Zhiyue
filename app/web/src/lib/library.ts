@@ -595,6 +595,22 @@ export class Library {
     return operation;
   }
 
+  async saveNote(relative: unknown, text: unknown, revision: unknown): Promise<void> {
+    if (typeof relative !== 'string' || !this._validRelative(relative) || !relative.startsWith('notes/') ||
+        !/\.(md|txt)$/i.test(relative)) throw statusError('请选择 notes/ 下的笔记。', 400);
+    if (typeof revision !== 'string' || !/^[0-9a-f]{64}$/.test(revision) || typeof text !== 'string') {
+      throw statusError('笔记正文或版本无效。', 400);
+    }
+    if (Buffer.byteLength(text) > 3_000_000) throw statusError('笔记正文过大。', 413);
+    const operation = this.writes.then(async () => {
+      await this._resolve(relative);
+      const { saved } = await libraryDb<{ saved: boolean }>(this.root, 'note.save', { path: relative, text, revision });
+      if (!saved) throw statusError('笔记已被修改。请复制当前编辑内容，重新打开笔记后合并。', 409);
+    });
+    this.writes = operation.catch(() => {});
+    await operation;
+  }
+
   async readDocument(relativePath: unknown, offset: unknown = 0, limit: unknown = 60000): Promise<{
     path: string; offset: number; totalChars: number; text: string; truncated: boolean;
   }> {

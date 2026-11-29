@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { TranslationHistory } from '../src/lib/translationHistory.js';
+import { resolvePython } from '../src/lib/python.js';
 import { createApp } from '../src/server.js';
 import type { TranslationModel, runTranslationWorker } from '../src/lib/pdfTranslationWorker.js';
 import type {
@@ -68,6 +70,34 @@ async function fixture(
     (await fetch(`${base}/api/papers/${id}/translation`)).json() as Promise<PdfTranslationStatus>;
   return { root, app, base, post, snapshot, paper, ids: records.map(({ literature_id }) => literature_id) };
 }
+
+test('删除结束批次后重启保持清理结果，原有译文仍可打开', async (t) => {
+  const release = gate();
+  const f = await fixture(t, async ({ work }) => { await release.promise; return output(work); }, 1,
+    undefined, release.resolve);
+  const result = await f.post('/api/translations/batches', {
+    requestId: 'delete-test', paperIds: f.ids, model: model.id,
+  });
+  const { batch } = await result.json() as PdfTranslationBatchSubmission;
+  const route = `/api/translations/batches/${batch.id}/delete`;
+  assert.equal((await f.post(route)).status, 409);
+  release.resolve();
+  await until(f.snapshot, state => state.batches[0]?.counts.completed === 1);
+  const key = (await f.paper('L001')).result!.key;
+  const deleted = await f.post(route);
+  assert.equal(deleted.status, 200);
+  const snapshot = await deleted.json() as PdfTranslationSnapshot;
+  assert.deepEqual(snapshot.jobs, []);
+  assert.deepEqual(snapshot.batches, []);
+  const recovered = await new TranslationHistory(f.root, resolvePython()).load();
+  assert.deepEqual(recovered.batches, []);
+  assert.deepEqual(recovered.jobs, []);
+  const paper = await f.paper('L001');
+  assert.equal(paper.job, null);
+  assert.equal(paper.result?.key, key);
+  const markdown = await fetch(`${f.base}/api/papers/L001/translation/markdown?key=${key}`);
+  assert.match((await markdown.json()).text, /合成中文译文/);
+});
 
 test('至少八篇按提交顺序自动处理，重复请求幂等且每篇创建独立模型会话', async (t) => {
   const release = gate();

@@ -236,6 +236,10 @@ export function createWorkspaceTranslationActions({
         }
       }
       recoverPending(event.batch);
+    } else if ('deletedBatchId' in event) {
+      snapshot.batches = snapshot.batches.filter((batch) => batch.id !== event.deletedBatchId);
+      snapshot.jobs = snapshot.jobs.filter((job) => job.batchId !== event.deletedBatchId);
+      rebuildJobIndex();
     } else {
       const batch = batchesById.get(event.cancelledBatchId);
       if (batch) batch.status = translationBatchStatus(batch.counts, true);
@@ -340,6 +344,24 @@ export function createWorkspaceTranslationActions({
     } finally { state.translationCancelling.delete(id); }
   }
 
+  async function deleteTranslationBatch(batch: PdfTranslationBatch): Promise<void> {
+    if (batch.counts.queued || batch.counts.running || state.translationCancelling.has(batch.id)) return;
+    if (!window.confirm(`删除 ${batch.model} 的这一批翻译记录（${batch.counts.total} 篇）？已生成的译本会保留。`)) return;
+    state.translationCancelling.add(batch.id);
+    state.translationError = '';
+    try {
+      const snapshot = await api<PdfTranslationSnapshot>(
+        `/api/translations/batches/${encodeURIComponent(batch.id)}/delete`, json('POST', {}),
+      );
+      applySnapshot(snapshot);
+      if (state.translationBatchId === batch.id) state.translationBatchId = '';
+      toast('已删除批次记录。');
+    } catch (error) {
+      if (!isStopped()) state.translationError = (error as Error).message;
+      await loadTranslations();
+    } finally { state.translationCancelling.delete(batch.id); }
+  }
+
   async function retryTranslationBatch(batch: PdfTranslationBatch): Promise<void> {
     const paperIds = batchJobs(batch).filter(({ status }) => ['failed', 'cancelled'].includes(status))
       .map(({ paperId }) => paperId);
@@ -359,5 +381,6 @@ export function createWorkspaceTranslationActions({
     queuePositions, pollTranslations, loadTranslations, receiveTranslation, setTranslationModel,
     selectAllTranslations, toggleTranslation,
     openBatchTranslation, openTranslationTasks, submitTranslations, cancelTranslationBatch, retryTranslationBatch,
+    deleteTranslationBatch,
   };
 }

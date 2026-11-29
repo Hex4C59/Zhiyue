@@ -216,6 +216,7 @@ export async function fixture(
   let classifySequence = suppliedChats.reduce((sequence, chat) => Math.max(sequence,
     ...(chat.classifyRuns ?? []).map((run: ChatClassifyRun) => Number(run.id.split('-').at(-1)) || 0)), 0);
   const calls: any[] = [];
+  const noteTexts = new Map<string, string>();
   const uiState: Json = { chatId: null, paperId: null, panelWidths: {}, ...ui };
   const decisions: any[] = [];
   const noteDecisions: any[] = [];
@@ -445,8 +446,14 @@ export async function fixture(
         library: { papers: structuredClone(papers), categories: ['01_超声', '02_模型'] },
       };
     }
-    if (path.startsWith('/api/text?'))
-      return { path: decodeURIComponent(path.split('=')[1]), text: '# 测试笔记\n\n正文内容' };
+    if (path === '/api/notes/save') {
+      noteTexts.set(body.path, body.text);
+      return { saved: true };
+    }
+    if (path.startsWith('/api/text?')) {
+      const relative = decodeURIComponent(path.split('=')[1]);
+      return { path: relative, text: noteTexts.get(relative) ?? '# 测试笔记\n\n正文内容', revision: 'a'.repeat(64) };
+    }
     if (path === '/api/downloads' && options.method === 'POST') {
       const job = { ...body, id: 'job-new', status: 'queued' };
       jobs.set(job.id, job);

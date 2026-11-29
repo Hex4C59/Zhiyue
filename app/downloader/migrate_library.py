@@ -44,7 +44,7 @@ def sqlite_inventory(path):
             raise ValueError(f'未知翻译历史结构 {path} {names}')
         content = {name: sql_rows(db, name) for name in TRANSLATION}
         digest = hashlib.sha256(records.encode(content).encode()).hexdigest()
-        keys = {name: [r[:2] if name == 'members' else r[0] for r in rows] for name, rows in content.items()}
+        keys = {name: [list(r[:2]) if name == 'members' else r[0] for r in rows] for name, rows in content.items()}
         return {'hash': digest, 'keys': keys, 'counts': {name: len(rows) for name, rows in content.items()}}
 
 

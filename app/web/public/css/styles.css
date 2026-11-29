@@ -1012,6 +1012,17 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
 /* Agent settings */
 .settings-dialog { width:min(500px,calc(100vw - 32px)); max-height:calc(100dvh - 48px); padding:0; border:0; border-radius:9px; background:transparent; color:var(--text); }
 .settings-dialog::backdrop { background:var(--scrim); }
+.note-editor.settings-dialog { width:min(820px,calc(100vw - 24px)); }
+.note-editor-form {
+  display:flex; flex-direction:column; height:min(720px,80dvh); background:var(--paper);
+}
+.note-editor .settings-head { min-width:0; overflow-wrap:anywhere; }
+.note-editor textarea {
+  flex:1; min-height:0; margin:12px 16px; padding:10px 12px; resize:none; color:var(--text);
+  border:1px solid var(--line); border-radius:8px; background:var(--field); font:14px/1.65 var(--font-mono);
+}
+.note-editor .settings-error { margin:0 16px 8px; }
+.note-editor footer { display:flex; justify-content:flex-end; gap:8px; padding:8px 16px 14px; }
 .settings-sheet { display:flex; flex-direction:column; max-height:calc(100dvh - 48px); border-radius:9px; background:var(--paper); box-shadow:0 18px 60px var(--shadow); overflow:hidden; }
 .settings-head { display:flex; align-items:flex-start; justify-content:space-between; gap:20px; padding:20px 22px 14px; border-bottom:1px solid var(--line); }
 .settings-head h2 { margin:0; font-size:16px; font-weight:600; }

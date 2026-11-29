@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import NoteEditor from './NoteEditor.vue';
 import PaperPublication from './PaperPublication.vue';
 import PaperActions from './PaperActions.vue';
 import PdfTranslationControls from './PdfTranslationControls.vue';
@@ -18,7 +19,15 @@ const visibleNoteCount = computed(() => {
   if (!paper || state.readerMode !== 'note') return null;
   return Array.isArray(paper.notes) ? paper.notes.length : 0;
 });
+const editing = ref<{ path: string; text: string; revision: string } | null>(null);
 let reader: ReaderController | undefined;
+function finishEdit(saved: boolean): void {
+  editing.value = null;
+  if (saved) {
+    reader?.render();
+    workspace.toast('笔记已保存');
+  }
+}
 onMounted(() => {
   if (!scope.value) return;
   reader = createReader({
@@ -27,6 +36,7 @@ onMounted(() => {
     api: workspace.api,
     toast: workspace.toast,
     patchPaper: workspace.patchPaper,
+    editNote: (path, text, revision) => { editing.value = { path, text, revision }; },
     deleteNote: workspace.deleteNote,
     selectPaper: workspace.selectPaper,
   });
@@ -55,6 +65,7 @@ onBeforeUnmount(() => reader?.dispose());
 
 <template>
   <section ref="scope" class="reader-panel" aria-label="阅读区">
+    <NoteEditor v-if="editing" v-bind="editing" @saved="finishEdit(true)" @close="finishEdit(false)" />
     <div id="reader-header" class="reader-header" />
     <PaperPublication v-if="workspace.currentPaper.value" :key="workspace.currentPaper.value.literature_id"
       :paper="workspace.currentPaper.value" />

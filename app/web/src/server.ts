@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import fs from 'node:fs';
@@ -260,6 +261,11 @@ async function handleLibraryAndJobRoutes(
     json(res, submitted, submitted.replayed ? 200 : 202);
     return true;
   }
+  const batchDelete = /^\/api\/translations\/batches\/([A-Za-z0-9_-]{1,128})\/delete$/.exec(route);
+  if (method === 'POST' && batchDelete) {
+    json(res, await translations.deleteBatch(batchDelete[1]!));
+    return true;
+  }
   const batchCancel = /^\/api\/translations\/batches\/([A-Za-z0-9_-]{1,128})\/cancel$/.exec(route);
   if (method === 'POST' && batchCancel) {
     json(res, await translations.cancelBatch(batchCancel[1] as string), 202);
@@ -378,6 +384,12 @@ async function handleLibraryAndJobRoutes(
     await serveFile(req, res, await library.safeFile(url.searchParams.get('path') || ''));
     return true;
   }
+  if (method === 'POST' && route === '/api/notes/save') {
+    const { path: notePath, text, revision } = await readJson(req, 18_001_024);
+    await library.saveNote(notePath, text, revision);
+    json(res, { saved: true });
+    return true;
+  }
   if (method === 'POST' && route === '/api/notes/delete') {
     const { path: notePath } = await readJson(req);
     json(res, await library.deleteNote(notePath));
@@ -389,7 +401,9 @@ async function handleLibraryAndJobRoutes(
     if (!['.md', '.txt', '.json'].includes(path.extname(file).toLowerCase())) throw error('此文件请通过阅读器打开。');
     const info = await fsp.stat(file);
     if (info.size > 3_000_000) throw error('文本文件过大。', 413);
-    json(res, { path: relative, text: await fsp.readFile(file, 'utf8') });
+    const bytes = await fsp.readFile(file);
+    const revision = relative.startsWith('notes/') ? createHash('sha256').update(bytes).digest('hex') : undefined;
+    json(res, { path: relative, text: bytes.toString('utf8'), revision });
     return true;
   }
   if (method === 'POST' && route === '/api/uploads') {

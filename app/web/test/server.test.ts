@@ -310,6 +310,18 @@ test('本地HTTP服务提供目录、PDF范围读取和上传，拒绝跨站与�
   assert.equal(response.status, 200);
   assert.equal((await readJson<NoteDraftResponse>(response)).path, 'notes/L001_测试笔记.md');
   assert.match(await fs.readFile(path.join(root, 'notes', 'L001_测试笔记.md'), 'utf8'), /## 要点/);
+  const notePath = 'notes/L001_测试笔记.md';
+  const noteFile = path.join(root, notePath);
+  await fs.writeFile(noteFile, '\uFEFF# 初稿\r\n', 'utf8');
+  const opened = await (await fetch(base + '/api/text?path=' + encodeURIComponent(notePath))).json();
+  const saveNote = (file: string, text: string) => fetch(base + '/api/notes/save', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: file, text, revision: opened.revision }),
+  });
+  assert.equal((await saveNote(notePath, '# 修订稿\n')).status, 200);
+  assert.equal((await saveNote(notePath, '过期内容')).status, 409);
+  assert.equal(await fs.readFile(noteFile, 'utf8'), '\uFEFF# 修订稿\r\n');
+  assert.equal((await saveNote('README.md', '正文')).status, 400);
   // 删除笔记走 POST /api/notes/delete：文件移到 .zhiyue/trash/notes，响应带回新索引。
   response = await fetch(base + '/api/notes/delete', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: 'notes/L001_测试笔记.md' }),

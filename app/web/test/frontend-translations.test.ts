@@ -434,6 +434,27 @@ test('汇总分别展示成功、跳过、失败和取消，取消收尾后只�
   assert.match(page.$('#translation-tasks').textContent, /0\/5/);
 });
 
+test('删除历史批次需要确认，取消后仍可查看逐篇记录', async (t) => {
+  let approved = false;
+  t.mock.method(window, 'confirm', (message: string) => {
+    assert.match(message, /2 篇/);
+    return approved;
+  });
+  const page = await translationFixture(t, {
+    translations: history(['cancelled', 'failed']),
+    translationApi: async ({ path }, next) => path.endsWith('/delete') ? { ...emptySnapshot(), revision: 1 } : next(),
+  });
+  await openTasks(page);
+  const remove = page.$('[data-translation-delete="history-batch"]');
+  click(remove);
+  assert.equal(page.calls.some(({ path }) => path.endsWith('/delete')), false);
+  assert.ok(batch(page));
+  approved = true;
+  click(remove);
+  await until(() => !batch(page));
+  assert.match(page.$('.translation-task-body').textContent, /暂无翻译任务/);
+});
+
 test('关闭翻译窗口后继续接收任务进度，重开仍展示原批次且不重复提交', async (t) => {
   const page = await translationFixture(t);
   await openNew(page);

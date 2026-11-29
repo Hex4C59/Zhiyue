@@ -102,7 +102,7 @@ export interface PdfTranslationEvent {
 }
 
 export type PdfTranslationQueueEvent = { type: 'pdfTranslationQueue'; revision: number } & (
-  { batch: PdfTranslationBatch; jobs: PdfTranslationJob[] } | { cancelledBatchId: string }
+  { batch: PdfTranslationBatch; jobs: PdfTranslationJob[] } | { cancelledBatchId: string } | { deletedBatchId: string }
 );
 
 export type PdfTranslationServiceEvent = PdfTranslationEvent | PdfTranslationQueueEvent;

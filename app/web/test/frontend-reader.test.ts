@@ -245,6 +245,31 @@ test('连续阅读拖选多行标题时，选区与复制内容只包含标题',
   assert.equal(drag(106, 282, 274, 322), '');
 });
 
+test('编辑当前阅读笔记，保存后显示修改后的 Markdown', async (t) => {
+  const page = await fixture(t);
+  click(page.$('[data-paper="L001"]'));
+  await flush();
+  click(page.$('[data-reader-mode="note"]'));
+  await until(() => page.$('#edit-note') && !page.$('#edit-note').disabled);
+  click(page.$('#edit-note'));
+  const editor = <T extends HTMLElement>(selector: string) => document.querySelector<T>(`.note-editor ${selector}`);
+  await until(() => !!editor('textarea'));
+  assert.match(editor<HTMLTextAreaElement>('textarea')!.value, /测试笔记/);
+  assert.equal(editor<HTMLButtonElement>('[type="submit"]')!.disabled, true);
+  click(editor('footer [type="button"]'));
+  await until(() => !editor('textarea'));
+  click(page.$('#edit-note'));
+  await until(() => !!editor('textarea'));
+  input(editor<HTMLTextAreaElement>('textarea')!, '## 新的结论');
+  await flush();
+  click(editor('[type="submit"]'));
+  await until(() => page.$('.note-document h2')?.textContent === '新的结论');
+  const saves = page.calls.filter(({ path }) => path === '/api/notes/save');
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].body.path, 'notes/L001_测试笔记.md');
+  assert.equal(editor('textarea'), null);
+});
+
 // 删除笔记只在用户确认后调接口，确认框默认拒绝不产生请求。
 
 test('阅读笔记可删除，取消确认不发请求', async (t) => {

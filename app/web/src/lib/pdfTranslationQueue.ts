@@ -235,6 +235,34 @@ export class PdfTranslationQueue {
     this.schedule();
   }
 
+  deleteBatch(id: string): Promise<void> {
+    return this.admit(async () => {
+      const record = this.batches.get(id);
+      if (!record) throw statusError('翻译批次不存在。', 404);
+      for (const jobId of record.batch.jobIds) {
+        if (activeTranslationJob(this.entries.get(jobId)!.job) || this.active.has(jobId)) {
+          throw statusError('请等待翻译批次结束后再删除记录。', 409);
+        }
+      }
+      await this.history?.deleteBatch(id);
+      this.batches.delete(id);
+      this.requests.delete(record.batch.requestId);
+      const affected = new Set<string>();
+      for (const jobId of record.batch.jobIds) {
+        const { paperId } = this.entries.get(jobId)!.job;
+        this.entries.delete(jobId);
+        if (this.lastByPaper.get(paperId) === jobId) {
+          affected.add(paperId);
+          this.lastByPaper.delete(paperId);
+        }
+      }
+      for (const { job } of this.entries.values()) {
+        if (affected.has(job.paperId) && job.reason !== '已在翻译队列中') this.lastByPaper.set(job.paperId, job.id);
+      }
+      this.emit({ type: 'pdfTranslationQueue', revision: ++this.version, deletedBatchId: id });
+    });
+  }
+
   cancelBatch(id: string): void {
     const record = this.batches.get(id);
     if (!record) throw statusError('翻译批次不存在。', 404);

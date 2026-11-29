@@ -11,6 +11,7 @@ export interface ReaderOptions {
   api: ApiFn;
   toast: (message: string, error?: boolean) => void;
   patchPaper: (id: string, update: Record<string, unknown>) => Promise<boolean>;
+  editNote: (path: string, text: string, revision: string) => void;
   deleteNote: (relativePath: string) => Promise<boolean>;
   selectPaper: (id: string) => void;
   scope: HTMLElement;
@@ -23,7 +24,7 @@ export interface ReaderController {
 }
 
 export function createReader({
-  state, api, toast, patchPaper, deleteNote, selectPaper, scope,
+  state, api, toast, patchPaper, editNote, deleteNote, selectPaper, scope,
 }: ReaderOptions): ReaderController {
   const $ = (selector: string): HTMLElement => scope.querySelector(selector) as HTMLElement;
   const $$ = (selector: string): HTMLElement[] => [...scope.querySelectorAll<HTMLElement>(selector)];
@@ -603,7 +604,8 @@ export function createReader({
     const notes = Array.isArray(paper.notes) ? paper.notes : [];
     const noteSelected = notes.some((note) => note.path === state.notePath) ? state.notePath : notes[0]?.path ?? '';
     const deleteNote = state.readerMode === 'note' && noteSelected
-      ? `<button id="delete-note" class="icon-button danger" aria-label="删除当前笔记" title="删除当前笔记" ${state.noteDeleting ? 'disabled' : ''}>${icon('trash')}</button>`
+      ? `<button id="edit-note" class="button subtle" type="button" disabled>编辑笔记</button>`
+        + `<button id="delete-note" class="icon-button danger" aria-label="删除当前笔记" title="删除当前笔记" ${state.noteDeleting ? 'disabled' : ''}>${icon('trash')}</button>`
       : '';
     const hasTranslation = !!state.pdfTranslation;
     const pdfURL = fileURL(paper.file || '');
@@ -641,9 +643,13 @@ export function createReader({
       state.notePath = notes.some((note) => note.path === state.notePath) ? state.notePath : notes[0]?.path ?? '';
       $('#reader-content').innerHTML =
         '<div class="loading"><span class="busy-spinner"></span>正在读取笔记…</div>';
-      api<{ text?: string }>(`/api/text?path=${encodeURIComponent(state.notePath)}`)
+      const notePath = state.notePath;
+      api<{ text: string; revision: string }>(`/api/text?path=${encodeURIComponent(notePath)}`)
         .then((data) => {
           if (epoch !== state.noteEpoch) return;
+          const edit = $('#edit-note') as HTMLButtonElement;
+          edit.disabled = !data.revision;
+          edit.onclick = () => editNote(notePath, data.text, data.revision);
           $('#reader-content').innerHTML =
             `<article class="note-document markdown">${markdown(data.text, state.notePath)}</article>`;
         })

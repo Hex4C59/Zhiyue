@@ -336,6 +336,11 @@ export class PdfTranslationService {
     return { batch, snapshot: this.snapshot(), replayed: false };
   }
 
+  async deleteBatch(id: string): Promise<PdfTranslationSnapshot> {
+    await this.queue.deleteBatch(id);
+    return this.snapshot();
+  }
+
   async cancelBatch(id: string): Promise<PdfTranslationSnapshot> {
     this.queue.cancelBatch(id);
     await this.history.flush();

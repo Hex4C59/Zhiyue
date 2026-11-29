@@ -43,6 +43,9 @@ watch(() => state.translationBatchId, (id) => {
       <button v-else-if="counts.failed || counts.cancelled" type="button" class="button subtle"
         :disabled="state.translationSubmitting" :data-translation-retry="batch.id"
         @click="w.retryTranslationBatch(batch)">重试未完成</button>
+      <button v-if="!counts.queued && !counts.running" type="button" class="button subtle"
+        :disabled="state.translationCancelling.has(batch.id)" :data-translation-delete="batch.id"
+        @click="w.deleteTranslationBatch(batch)">删除批次记录</button>
     </div>
     <details :open="expanded" class="translation-batch-details"
       @toggle="expanded = ($event.target as HTMLDetailsElement).open">

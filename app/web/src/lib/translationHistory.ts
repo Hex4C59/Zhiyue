@@ -43,6 +43,11 @@ export class TranslationHistory {
     return this.enqueue(() => this.invoke('save', { jobs, batches: batch ? [batch] : [] }));
   }
 
+  async deleteBatch(id: string): Promise<void> {
+    await this.flush();
+    await this.enqueue(() => this.invoke('deleteBatch', { id }));
+  }
+
   changed(job: PdfTranslationJob): void {
     this.pending.set(job.id, { ...job });
     this.schedule();

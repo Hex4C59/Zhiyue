@@ -51,8 +51,8 @@ export async function readBody(req: IncomingMessage, max = 2_000_000): Promise<B
   return Buffer.concat(chunks);
 }
 
-export async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const body = await readBody(req);
+export async function readJson(req: IncomingMessage, max?: number): Promise<Record<string, unknown>> {
+  const body = await readBody(req, max);
   try {
     const value = JSON.parse(body.toString('utf8') || '{}') as unknown;
     if (!value || typeof value !== 'object') throw new Error('JSON格式不正确。');

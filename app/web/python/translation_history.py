@@ -92,11 +92,27 @@ def products(root, diagnostics):
                 diagnostics.append((f'{paper.name}/{version.name}', str(exc)))
 
 
+def delete_batch(db, batch_id):
+    if not db.execute('SELECT 1 FROM translation_batches WHERE id=?', (batch_id,)).fetchone():
+        raise ValueError('翻译批次不存在。')
+    active = db.execute('''SELECT 1 FROM translation_jobs WHERE batchId=? AND
+                         status NOT IN ('completed','skipped','cancelled','failed') LIMIT 1''', (batch_id,)).fetchone()
+    if active:
+        raise ValueError('请等待翻译批次结束后再删除记录。')
+    # 保留被清理成品的版本标识，供启动扫描识别用户已删除的历史。
+    db.execute('''INSERT OR IGNORE INTO translation_omitted_results(paperId,key)
+               SELECT paperId,key FROM translation_jobs WHERE batchId=? AND status='completed' AND key IS NOT NULL''',
+               (batch_id,))
+    db.execute('DELETE FROM translation_members WHERE batchId=?', (batch_id,))
+    db.execute('DELETE FROM translation_jobs WHERE batchId=?', (batch_id,))
+    db.execute('DELETE FROM translation_batches WHERE id=?', (batch_id,))
+
+
 def recover(db, root):
     diagnostics = []
     results = {(paper, r['key']): r for paper, r in products(root, diagnostics)}
     now = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-    represented = set()
+    represented = set(map(tuple, db.execute('SELECT paperId,key FROM translation_omitted_results')))
     for job in db.execute('SELECT * FROM translation_jobs').fetchall():
         pair = job['paperId'], job['key']
         if job['status'] == 'completed':
@@ -129,6 +145,12 @@ def recover(db, root):
 def execute(root, action, payload):
     root = root.resolve(strict=True)
     with library_db.transaction(root) as db:
+        if action in ('load', 'deleteBatch'):
+            db.execute('''CREATE TABLE IF NOT EXISTS translation_omitted_results
+                       (paperId TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(paperId,key))''')
+        if action == 'deleteBatch':
+            delete_batch(db, payload['id'])
+            return {}
         if action == 'load':
             diagnostics = recover(db, root)
             return {**snapshot(db), 'diagnostics': diagnostics}
