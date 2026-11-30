@@ -343,7 +343,7 @@ test('会话接入真实协议形状，图片以localImage输入，文件提取�
   assert.equal(turn.input[1]?.type, 'localImage');
   assert.match(turn.input[0]?.text ?? '', /文件内容/);
   assert.match(String(client.calls[0]?.params?.developerInstructions), /文献研究助手/);
-  assert.equal((client.calls[0]?.params?.dynamicTools as unknown[]).length, 22);
+  assert.equal((client.calls[0]?.params?.dynamicTools as unknown[]).length, 24);
 });
 
 test('多条agent消息流可拼接并在turn完成后持久化', async (t) => {
