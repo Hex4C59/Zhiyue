@@ -64,9 +64,9 @@ npm run desktop:build
 
 ## 桌面应用
 
-桌面版由 Tauri 2 启动原生窗口和托盘，并拉起内置 Node 运行 `app/web/src/server.ts`；服务仅监听 127.0.0.1，由系统分配空闲端口，并在标准输出写入 `ZHIYUE_URL=` 握手行供窗口加载界面，关闭窗口只隐藏到托盘，托盘菜单可显示、检查更新或退出。Rust 代码在 `app/desktop/src-tauri/src/`。调试构建从仓库根定位网站源码；发布构建读取 `resources/runtime/`，该目录由 `npm run desktop:prepare` 生成并被 Git 忽略，包含网站、下载器、文献库模板、当前机器的 Node 可执行文件、便携 Python 3.13（pypdf、pdfplumber、pypdfium2）和网站的 npm 运行依赖（含项目自带的官方 Pi SDK）。安装版默认使用 `文档/Zhiyue/library`，`LITERATURE_LIBRARY` 可覆盖；Pi Agent 登录配置取用户本机，Poppler 可选，缺失时使用随包 pypdfium2 渲染。本机构建可用 `./start-desktop.cmd` 让桌面版直接使用项目文献库和虚拟环境，并在未设置 `PDFTOPPM` 时指向项目内 `tools/poppler`。
+桌面版由 Tauri 2 启动原生窗口和托盘，并拉起内置 Node 运行编译后的 `web/src/server.js`；服务仅监听 127.0.0.1，由系统分配空闲端口，并在标准输出写入 `ZHIYUE_URL=` 握手行供窗口加载界面，关闭窗口只隐藏到托盘，托盘菜单可显示、检查更新或退出。Rust 代码在 `app/desktop/src-tauri/src/`。调试构建从仓库根定位网站源码；发布构建读取 `resources/runtime/`，该目录由 `npm run desktop:prepare` 生成并被 Git 忽略，包含网站、下载器、文献库模板、当前机器的 Node 可执行文件、便携 Python 3.13（pypdf、pdfplumber、pypdfium2）和网站的 npm 运行依赖（含项目自带的官方 Pi SDK）。安装版默认使用 `文档/Zhiyue/library`，`LITERATURE_LIBRARY` 可覆盖；Pi Agent 登录配置取用户本机，Poppler 可选，缺失时使用随包 pypdfium2 渲染。本机构建可用 `./start-desktop.cmd` 让桌面版直接使用项目文献库和虚拟环境，并在未设置 `PDFTOPPM` 时指向项目内 `tools/poppler`。
 
-握手成功后 Tauri 每秒检查 Node 子进程：服务意外退出时窗口回到启动页，显示退出码和 stderr 最近输出，不会自动重启，需从托盘退出后重新打开。关闭窗口只隐藏；托盘退出和更新安装前用 `taskkill /T /F` 终止 Node 进程树，Windows 作业对象在桌面进程被强制结束时兜底终止 Node 及其子进程。两条退出路径都不执行任务与事务的优雅收尾（库写锁由操作系统释放），下次启动会把 `running`/`queued` 任务标为失败，流式回答标为中断，归档按事务日志用 `run.py repair` 恢复。真实安装版的验收步骤见 [桌面进程验收清单](desktop/桌面进程验收.md)。
+握手成功后 Tauri 每秒检查 Node 子进程：服务意外退出时窗口回到启动页，显示退出码和 stderr 最近输出，不会自动重启，需从托盘退出后重新打开。关闭窗口只隐藏；托盘退出和更新安装前用 `taskkill /T /F` 终止 Node 进程树，Windows 作业对象在桌面进程被强制结束时兜底终止 Node 及其子进程。两条退出路径都不执行任务与事务的优雅收尾（库写锁由操作系统释放），下次启动会把中断的下载任务标为失败，按成品发布记录核对翻译任务，流式回答标为中断，归档按事务日志用 `run.py repair` 恢复。真实安装版的验收步骤见 [桌面进程验收清单](desktop/桌面进程验收.md)。
 
 `npm run desktop:build` 默认生成未签名安装包。以下变量只在本机构建环境设置，不写入仓库配置：
 
@@ -86,7 +86,7 @@ npm run desktop:build
 - `ZHIYUE_SIGN_THUMBPRINT`：Windows Authenticode 证书指纹（可选）。
 - `ZHIYUE_SIGN_TIMESTAMP_URL`：代码签名时间戳地址（可选）。
 
-发布前把 `app/desktop/src-tauri/tauri.conf.json`、`package.json` 和 `app/web/package.json` 的版本改成同一版本，提交后打标签：
+发布前同步根 `package.json`、`app/web/package.json`、`app/desktop/src-tauri/tauri.conf.json` 和 `Cargo.toml` 中的应用版本，更新 `package-lock.json` 和 `Cargo.lock` 对应的项目条目，并将 `CHANGELOG.md` 的待发布内容归入该版本。提交后打标签，例如
 
 ```powershell
 git tag v0.1.1

@@ -36,6 +36,11 @@ flowchart LR
     Python -->|批次、归档与索引| Library["本地文献库"]
     Node -->|读取目录，维护分类和应用状态| Library
     PDF -->|读原文及附件，写预览页图| Library
+    Node -->|提交单篇或批次| Translation["翻译队列与工作器"]
+    Translation -->|准备文稿| Parser["解析脚本与本机 MinerU"]
+    Parser -->|复用或写入 Markdown 与插图缓存| Library
+    Translation -->|发送待译正文和术语上下文| Pi
+    Translation -->|保存段落进度，校验后发布译本| Library
 ```
 
 ## 3. 核心流程
@@ -46,9 +51,13 @@ flowchart LR
 
 **启动与握手**
 
-- 安装版从 `resources/runtime/` 定位 `node.exe`、便携 Python 和 `web/src/server.ts`，库路径优先取 `LITERATURE_LIBRARY`，否则取系统“文档”目录下的 `Zhiyue/library`；调试版用 PATH 中的 Node 和项目源码。`start-desktop.cmd` 会显式覆盖库路径和 Python。
+- 安装版从 `resources/runtime/` 定位 `node.exe`、便携 Python 和 `web/src/server.js`，库路径优先取 `LITERATURE_LIBRARY`，否则取系统“文档”目录下的 `Zhiyue/library`；调试版用 PATH 中的 Node 和项目源码。`start-desktop.cmd` 会显式覆盖库路径和 Python。
 - Node 在 `127.0.0.1` 的系统分配端口监听，并通过标准输出写入 `ZHIYUE_URL=` 行；外壳解析后导航主窗口。
 - 30 秒（120 × 250 ms）内没有收到握手，或进程在握手前退出，外壳会终止子进程并在启动页显示错误；握手前退出时附上 stderr 最后 12 行。
+
+**主窗口菜单**
+
+`build_window_menu` 在主窗口上注册原生菜单。隐藏到托盘与检查更新由 Rust 处理。导入、视图切换和任务入口通过 `zhiyue-menu` 事件交给 Vue 工作区，复用对应按钮的操作。工作区在模态对话框打开时保留当前操作。[桌面壳](app/desktop/src-tauri/src/lib.rs) · [工作区](app/web/frontend/Workspace.vue)
 
 **运行中故障**
 
@@ -83,8 +92,10 @@ flowchart LR
 
 1. `ImportPaperDialog.submit` 校验书目表单和核对勾选，逐个调用 `workspace.uploadFile`。`POST /api/uploads` 校验扩展名、大小和 PDF 文件头，把内容写到 `.zhiyue/data/uploads/` 并在 库数据库的 `uploads` 表 登记，返回上传 ID。随后 `workspace.importPdfs` 发 `POST /api/library/import`，携带上传 ID、书目信息和分类。服务端按 ID 查找已登记文件。[导入对话框](app/web/frontend/components/ImportPaperDialog.vue) · [workspace.ts](app/web/frontend/lib/workspace.ts) · [server.ts](app/web/src/server.ts)
 2. `JobManager.startLocalImports` 检查分类、上传位置和元数据，每次提交读取一次索引，按 SHA-256 建表，对照库内有效主记录和本批已出现的文件查重。分类不存在时在提交任务前按编号规则创建；`import` 只接受已存在的分类目录。部分重复时跳过对应项，全部跳过时返回 409。`_enqueue` 在 库数据库的 `download_jobs` 表 持久化任务，接口以 202 返回 `{ job, skipped }`。后台队列顺序运行 `import → 每项 attach、review --accept-identity → 整批 archive`。身份确认来自前端勾选，提交载荷没有单独的确认字段，后台按此入口传入人工身份确认参数。[jobs.ts](app/web/src/lib/jobs.ts) · [server.ts](app/web/src/server.ts) · [导入和查重测试](app/web/test/jobs.test.ts)
-3. `run.py:main` 按批次加锁。`workflow.ingest` 把候选放到 `.zhiyue/tmp/`，用 `validation.verify` 检查身份、解析和首末页渲染，将结果写进 库数据库的 `download_items` 表。`archiving.archive` 在批次锁内取库写锁，重新读取批次台账，检查身份、全页解析、首末页渲染及哈希，分配或复用 L 编号，保存原字节和同名 `.来源.json`，更新文献库 README、批次及由 `library.build` 生成的 `.zhiyue/catalog/文献索引.json` 等目录文件。分类目录缺失时停止并提示修复台账，不再自动创建。未通过项留在批次，供人工处理或续跑。归档涉及多个文件，按 PDF → 来源记录 → README → 批次台账 → 派生索引的顺序写入；事务日志的 `prepared`/`committed` 语义和恢复依据见下文“归档事务的证据与恢复”。[run.py](app/downloader/run.py) · [workflow.py](app/downloader/workflow.py) · [validation.py](app/downloader/validation.py) · [batches.py](app/downloader/batches.py) · [archiving.py](app/downloader/archiving.py) · [索引构建](app/downloader/library.py)
+3. `run.py:main` 按批次加锁。`workflow.ingest` 把候选放到 `.zhiyue/tmp/`，用 `validation.verify` 检查身份、解析和首末页渲染，将结果写进 库数据库的 `download_items` 表。`archiving.archive` 在批次锁内取库写锁，重新读取批次台账，检查身份、全页解析、首末页渲染及哈希，分配或复用 L 编号，保存原字节和同名 `.来源.json`，更新文献库 README、批次及由 `library.build` 重建的每库 SQLite 书目查询表和 `.zhiyue/catalog/文献总目录.csv`。分类目录缺失时停止并提示修复台账，不再自动创建。未通过项留在批次，供人工处理或续跑。归档涉及多个文件，按 PDF → 来源记录 → README → 批次台账 → 派生索引的顺序写入；事务日志的 `prepared`/`committed` 语义和恢复依据见下文“归档事务的证据与恢复”。[run.py](app/downloader/run.py) · [workflow.py](app/downloader/workflow.py) · [validation.py](app/downloader/validation.py) · [batches.py](app/downloader/batches.py) · [archiving.py](app/downloader/archiving.py) · [索引构建](app/downloader/library.py)
 4. `_enqueue` 从批次重新统计 `job.result.counts`。终态任务事件使服务侧 `Library.refresh` 清理缓存。导入对话框轮询 `GET /api/jobs/:id` 并重新读取 `GET /api/library`，通用工作区也处理 SSE 任务更新；SSE 只负责实时推送，断线后由轮询和 `GET /api/downloads` 补查已知任务，见下文“事件推送、断线恢复与停止”。以 `counts.archived` 判断归档数量，`completed` 仅表示命令流程结束。部分失败要查步骤日志与批次台账。[jobs.ts](app/web/src/lib/jobs.ts) · [server.ts](app/web/src/server.ts) · [导入对话框](app/web/frontend/components/ImportPaperDialog.vue) · [workspace.ts](app/web/frontend/lib/workspace.ts)
+
+查询表和 CSV 可从 README 与来源记录重建。手动刷新出版信息走 `POST /api/papers/:id/publication`，在库锁外按 DOI 查询 Crossref，再在锁内核对 DOI 和主来源，将快照写回 `.来源.json` 并更新书目查询表。旧来源中的 `publication_metadata.venue` 和引文页码也能离线显示。[出版信息接口](app/web/src/server.ts) · [来源与索引写入](app/web/python/library_store.py)
 
 归档时先读取编号、DOI 和来源元数据。批次提交后统一发布索引。候选、拟复用的旧主文件、恢复现场和复制结果按实际字节核验。其余主文件用 `.zhiyue/catalog/archive-digests.json` 中与路径、文件标识、大小和高精度时间匹配的摘要，与最新来源记录比较。缓存由归档在库写锁内重建，显式 `catalog` 默认重新计算全部主文件摘要。
 
@@ -131,7 +142,7 @@ flowchart LR
 
 ### PDF 翻译（MinerU 结构化中文精读）
 
-[翻译服务](app/web/src/lib/pdfTranslation.ts) 与[翻译队列](app/web/src/lib/pdfTranslationQueue.ts) 统一调度单篇和批次，按入队顺序同时处理最多两篇。每篇独立解析、翻译和清理，同篇内部可并发翻译段落。批次提交只保存去重后的 L 编号（最多 1000 篇）、模型 ID、配置指纹与重新生成选项，不在 HTTP 提交阶段逐篇计算哈希。实际派发时才重新定位当前 PDF、校验路径与大小并计算原文 SHA-256；以原文哈希、模型指纹和修订号计算配置摘要。默认跳过任何模型生成的、与当前原文匹配的已完成译本，单篇失败不阻止后续任务。
+[翻译服务](app/web/src/lib/pdfTranslation.ts) 与[翻译队列](app/web/src/lib/pdfTranslationQueue.ts) 统一调度单篇和批次，按入队顺序预备文稿。一个预备名额覆盖 MinerU 解析及等待模型的阶段，另有两个模型翻译名额，每篇最多两个请求。批次提交只保存去重后的 L 编号（最多 1000 篇）、模型 ID、配置指纹与重新生成选项，不在 HTTP 提交阶段逐篇计算哈希。实际派发时才重新定位当前 PDF、校验路径与大小并计算原文 SHA-256；以原文哈希、模型指纹和修订号计算配置摘要。默认跳过任何模型生成的、与当前原文匹配的已完成译本，单篇失败不阻止后续任务。
 
 单篇重复请求与队列中任务配置相同时复用任务，配置不同时返回 409；批次遇到已在队列中的文献记为「已跳过」，不接管其他任务。批次的 `requestId` 与规范化请求绑定，相同请求返回原批次，同一 ID 对应不同请求返回 409。提交时固定模型，每篇开始前重新获取该 ID 的模型并核对指纹；默认模型变化不影响已提交项，所选模型消失或配置变化时该篇失败。排队任务的 `key` 可为空，前端以稳定任务 ID 跟踪，确认完成任务的 key 与实际成品匹配后才切换到中文。
 
@@ -139,13 +150,14 @@ flowchart LR
 | --- | --- |
 | `GET /api/translations` | 当前服务会话的修订号、解析环境、默认模型、批次与逐篇任务快照 |
 | `GET /api/translations/status` | 健康连接轮询用的修订号、解析环境和默认模型 |
-| `POST /api/translations/batches` | 接受 `{ requestId, paperIds, model, regenerate? }`；新批次返回 202，幂等重放返回 200 |
+| `POST /api/translations/batches` | 接受 `{ requestId, paperIds, model, regenerate?, retryBatchId? }`；新批次返回 202，幂等重放返回 200 |
 | `POST /api/translations/batches/:id/cancel` | 只取消该批次，重复调用安全，返回更新快照 |
+| `POST /api/translations/jobs/:id/delete`、`POST /api/translations/batches/:id/delete` | 清理已结束的单篇任务或整个批次的历史。SQLite 记录清理时涉及的已完成译本，使启动回填跳过这些记录，译本仍可阅读和导出 |
 | `POST /api/papers/:id/translation` 及 `/cancel` | 单篇提交及取消，使用同一队列；保留已有成品读取、图片与导出接口 |
 
-[解析入口](app/web/python/parse_pdf_mineru.py) 在临时目录调用本机 `mineru-kit parse`（MinerU 4.x 离线解析，不启用远程服务）将原文 PDF 解析为结构化 Markdown 与裁剪插图；原生诊断输出重定向至 stderr，进度事件走独立 stdout JSON 通道。
+[解析入口](app/web/python/parse_pdf_mineru.py) 在临时目录调用本机 `mineru-kit parse`（MinerU 4.x 离线解析，不启用远程服务）将原文 PDF 解析为结构化 Markdown 与裁剪插图；原生诊断输出重定向至 stderr，进度事件走独立 stdout JSON 通道。每库独立缓存清洗后的 Markdown 和插图，命中时校验清单后再使用。`translation_progress` 按原文、模型、提示词、切块版本和轮次保存译段，重试只提交尚未完成的正文。按文献主键查询 PDF，发布时在库写锁内核对主文件并复算原文字节摘要。
 
-[翻译工作器](app/web/src/lib/pdfTranslationWorker.ts) 移除解析器标注的页边噪声，按标题、元信息、表格、独立公式、代码、插图、正文、参考文献切块。英文章节标题、论文元信息、表格、公式块、插图和参考文献保留原文。正文与图表标题按预算分批并发发送给提交时所选模型；未单独选择时，提交时解析为 Pi 默认模型。每批正文附上限长的论文题名与短摘录以统一术语。同篇论文的请求共用 Pi 模型运行时的会话标识，每篇创建独立模型会话。若回复格式未对齐，自动降级为逐段独立翻译。单段重试仍异常时回退保留原文。
+[翻译工作器](app/web/src/lib/pdfTranslationWorker.ts) 移除解析器标注的页边噪声，按标题、元信息、表格、独立公式、代码、插图、正文、参考文献切块。英文章节标题、论文元信息、表格、公式块、插图和参考文献保留原文。正文与图表标题按预算分批并发发送给提交时所选模型；未单独选择时，提交时解析为 Pi 默认模型。每批正文附上限长的论文题名与短摘录以统一术语。同篇论文的请求共用 Pi 模型运行时的会话标识，每篇创建独立模型会话。回复乱序时按编号还原顺序，已有有效译段直接保存，仅重试缺失、重复或无效的项。整组截断或格式错误时缩小分组，直至逐段重试。单段重试仍异常时回退保留原文。
 
 校验后在短时库写锁内复核原文哈希，将 `zh.md`、`result.json` 与 `images/` 原子发布到 `.zhiyue/data/translations/<L 编号>/<译本键>/`。重新生成期间继续展示已有译本，成功后读取同一原文的最新译本。前端在「中文精读」或宽屏「左右对照」模式下加载 Markdown（通过白名单 HTML 表格解析与 KaTeX 渲染公式，插图经 `/api/papers/:id/translation/asset` 读取），支持引用跳转与导出中文 Markdown。
 
@@ -157,7 +169,7 @@ flowchart LR
 
 **推送与补查**
 
-- `GET /api/events` 是单向广播：连接建立时先发 `connected`（含待处理审批快照），之后推送 `delta`、`message`、`activity`、`approval`、`approvalResolved`、`noteDraft`、`noteDraftResolved`、`status`、`job`、`classifyRun`（归类运行与提案快照）、`pdfTranslation`（逐篇翻译状态）和 `pdfTranslationQueue`（批次受理的成员清单或批次取消请求），每 20 秒写一个 keepalive 注释。流里没有事件 ID、断线重放或 `Last-Event-ID` 处理，断线期间的事件不会补发。[server.ts](app/web/src/server.ts) · [chat.ts](app/web/src/lib/chat.ts)
+- `GET /api/events` 是单向广播：连接建立时先发 `connected`（含待处理审批快照），之后推送 `delta`、`message`、`activity`、`approval`、`approvalResolved`、`noteDraft`、`noteDraftResolved`、`status`、`job`、`classifyRun`（归类运行与提案快照）、`pdfTranslation`（逐篇翻译状态）和 `pdfTranslationQueue`（批次受理、批次取消或历史记录删除），每 20 秒写一个 keepalive 注释。流里没有事件 ID、断线重放或 `Last-Event-ID` 处理，断线期间的事件不会补发。[server.ts](app/web/src/server.ts) · [chat.ts](app/web/src/lib/chat.ts)
 - 恢复靠 HTTP 补查：`onopen` 重新 `loadStatus` 并 `syncChat` 当前会话；`onerror` 将 `eventsOpen` 置 false，聊天由 8 秒轮询接管（`document.hidden` 时跳过）。轮询每次拉状态，会话在断线或正在生成时补查，`state.jobs` 中仍活跃的任务逐个 `GET /api/jobs/:id`。`syncChat` 按 ID 合并消息，保留未改变对象、SSE 已收到且更长的正文与推理、新终态和 HTTP 尚未返回的消息。[workspace.ts](app/web/frontend/lib/workspace.ts)
 - 断线期间不发新消息：`canSend` 要求 `eventsOpen`。已受理的轮次在服务端继续，回答完成写入该会话的 `.zhiyue/data/pi/chats/<SHA-256>.json`，重连或刷新后由 `syncChat` 读回最终文本；丢失的 `delta` 只影响过程显示。轮询只覆盖前端已知任务，断线期间由工具新建的任务要等 `GET /api/downloads`（启动时或进入“下载任务”）才出现。这是下载任务当前恢复范围的上界。[workspace.ts](app/web/frontend/lib/workspace.ts) · [server.ts](app/web/src/server.ts)
 - 归类运行从 `GET /api/chats/:id` 与关联的 `GET /api/jobs/:id` 补查；即使 SSE 连通也轮询当前活动归类。`classifyRun` 的修订号覆盖运行及提案变化，慢响应不能恢复已处理提案或把终态回退到运行中。[workspaceClassifications.ts](app/web/frontend/lib/workspaceClassifications.ts)
@@ -290,7 +302,7 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | `papers/**/*.pdf` | 该 L 号的正本字节已落盘；与事务记录、来源记录、台账的 SHA-256 一致时内容完整 | 元数据、README 行、台账状态是否已写 | 目标存在；`sha256(dest) == record.sha256 == 批次条目.sha256`；不一致即停 | 否，唯一正本；只校验不覆盖 |
 | `papers/**/*.来源.json` | 编号、路径、题录、来源、下载和归档日期、页数、字节数、哈希、核验结果、批次、下载历史 | README 行和台账是否已推进 | `文献编号`、`当前路径` 与事务记录一致；冲突即停 | 缺失时可从事务记录和批次条目补建；归档日期、下载历史不能凭空重建；存在即不覆盖 |
-| `README.md` 的 L 行 | L 号已分配且在库级索引可见；主 PDF 与来源记录入口 | 台账状态；索引 JSON 是否最新 | 行存在且包含本次 `record.file`（主链接或新增版本链接）；同 L 指向无关文件即停 | 缺行可由事务记录和来源记录幂等追加；已有行、阅读标记不自动改写 |
+| `README.md` 的 L 行 | L 号已分配且在库级索引可见；主 PDF 与来源记录入口 | 台账状态和书目查询表是否最新 | 行存在且包含本次 `record.file`（主链接或新增版本链接）；同 L 指向无关文件即停 | 缺行可由事务记录和来源记录幂等追加；已有行、阅读标记不自动改写 |
 | 库数据库的 `download_items` 表 | 条目阶段（`verified`、`archived`）、L 号绑定、下载尝试与事件历史 | PDF、来源、README 是否真的写完（可能滞后） | `literature_id`、`file` 与事务记录和来源记录一致；`archived` 才表示台账已确认 | 状态可依据归档物回填；尝试和事件历史不可重建 |
 | `下载结果.md`、`待处理清单.csv` | 只是台账视图，没有独立证明力 | 任何提交阶段 | 不用于判断 | 是，`batches.write` 重建 |
 | `archive_backups/<条目>_归档事务.json` | `prepared`：编号和目标路径已预留；`committed`：PDF、来源、README、台账均已提交 | 派生索引是否最新；用户是否已阅读 | `state` 及 `record` 的编号、路径、哈希与现场逐项比对 | 否，编号预留的唯一记录；恢复后保留 |

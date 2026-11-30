@@ -1,6 +1,6 @@
 # Zhiyue 文献工具
 
-入口：[download.ps1](../../scripts/download.ps1)。完整操作：[论文下载流程](../../library/.zhiyue/docs/论文下载流程.md)。渠道、权限和故障：[下载渠道与问题处理](../../library/.zhiyue/docs/下载渠道与问题处理.md)。
+从项目根目录运行 [download.ps1](../../scripts/download.ps1)，常用命令见下表。旧库升级和离线恢复见 [SQLite 迁移说明](SQLite迁移.md)，桌面中提交批次和查看结果见 [桌面界面与本地服务](../web/README.md)。
 
 ## 快速入口
 
@@ -19,7 +19,7 @@ Python入口为`run.py`，默认以本工具所在项目为根目录，和当前
 | 命令 | 用途 |
 | --- | --- |
 | doctor [--network] | 检查Python、pypdf、curl、Poppler、InstSci入口及凭据是否已配置；可选一次Crossref只读请求 |
-| catalog | 读取README和全部来源侧车，生成catalog的JSON、CSV及待核实项；不改写原来源 |
+| catalog | 读取 README 和来源侧车，重建每库 SQLite 的书目、版本和待核实项，并导出 `.zhiyue/catalog/文献总目录.csv` |
 | migrate | 将既有第01至06组关联到统一批次；已存在的新台账保留，不重新覆盖 |
 | import INPUT --batch NAME | 导入新清单，可指定--category；目录须已存在，保留输入文件和组内原序号 |
 | status [--batch NAME] | 查看全部或单批任务状态 |
@@ -92,7 +92,7 @@ $env:ELSEVIER_API_KEY = [System.Net.NetworkCredential]::new('', $downloadKey).Pa
 .\scripts\download.ps1 doctor
 ```
 
-此设置只对当前终端及其子进程生效。`doctor`只报告是否配置，不显示值。不要把真实值填进`config.json`或清单。需要订阅访问的IEEE会话仍由现有InstSci维护，参见[本机说明](../../../tools/docs/InstSci_本机使用说明.md)。
+此设置只对当前终端及其子进程生效。`doctor`只报告是否配置，不显示值。不要把真实值填进`config.json`或清单。需要订阅访问的IEEE会话仍由现有InstSci维护，参见[本机说明](../../tools/docs/InstSci_本机使用说明.md)。
 
 ## 维护代码
 
