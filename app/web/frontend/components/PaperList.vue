@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, inject } from 'vue';
-import { authorText, readKey, readLabels, titleOf } from '../lib/content';
+import { computed, inject, ref } from 'vue';
+import { authorText, json, readKey, readLabels, titleOf } from '../lib/content';
 import { venueLabel } from '../lib/publication';
 import FolderScope from './FolderScope.vue';
 import Icon from './Icon.vue';
@@ -24,6 +24,32 @@ const years = computed(() =>
 const filtering = computed(
   () => !!(state.query.trim() || state.year || state.read || state.starred),
 );
+// 摘要补全由用户显式触发，不在启动时联网。
+const backfilling = ref(false);
+async function backfill(): Promise<void> {
+  if (backfilling.value) return;
+  backfilling.value = true;
+  try {
+    let total = 0;
+    let fromPdf = 0;
+    let fromOcr = 0;
+    for (let round = 0; round < 5; round++) {
+      const result = await workspace.api<{ found: number; fromPdf: number; fromOcr: number; remaining: number }>(
+        '/api/abstracts/backfill', json('POST', { limit: 50 }));
+      total += result.found;
+      fromPdf += result.fromPdf;
+      fromOcr += result.fromOcr;
+      if (!result.remaining || !result.found) {
+        const detail = fromPdf || fromOcr ? `（PDF 抽取 ${fromPdf} 篇，OCR ${fromOcr} 篇）` : '';
+        workspace.toast(total ? `已补全 ${total} 篇摘要${detail}` : '没有可补全的摘要', !total);
+        break;
+      }
+    }
+    await workspace.loadLibrary();
+  } catch (cause) {
+    workspace.toast((cause as Error).message, true);
+  } finally { backfilling.value = false; }
+}
 const emptyText = computed(() =>
   filtering.value
     ? '没有匹配的文献'
@@ -119,6 +145,10 @@ function dragStart(event: DragEvent, paper: Paper): void {
           data-batch-translation @click="workspace.openBatchTranslation(papers.map(paper => paper.literature_id))">
           批量翻译
         </button>
+        <button type="button" class="button subtle compact" data-backfill-abstracts
+          :disabled="backfilling || !!state.libraryError"
+          title="从书目服务按 DOI 补齐摘要，使助手能按研究内容检索"
+          @click="backfill">{{ backfilling ? '补全中…' : '补全摘要' }}</button>
         <button
           id="refresh-catalog"
           class="icon-button compact"

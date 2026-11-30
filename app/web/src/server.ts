@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { redact } from './lib/store.js';
 import { libraryDb } from './lib/libraryDb.js';
 import { lookupPublication } from './lib/publication.js';
+import { backfillAbstracts } from './lib/abstractBackfill.js';
 import { Library } from './lib/library.js';
 import { JobManager } from './lib/jobs.js';
 import type { JobEvent, JobRecord, SkippedImport } from './lib/jobs.js';
@@ -351,6 +352,17 @@ async function handleLibraryAndJobRoutes(
       });
       return true;
     }
+  }
+  if (method === 'POST' && route === '/api/abstracts/backfill') {
+    const body = await readJson(req);
+    const limit = body.limit ?? 50;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw error('每次最多补全 100 篇摘要。', 400);
+    }
+    const result = await backfillAbstracts(root, limit);
+    await library.refresh();
+    json(res, result);
+    return true;
   }
   const publication = /^\/api\/papers\/(L\d+)\/publication$/.exec(route);
   if (method === 'POST' && publication) {
