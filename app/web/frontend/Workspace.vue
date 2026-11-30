@@ -74,6 +74,21 @@ function toggleFocusMode(): void {
   saveCollapseState();
 }
 
+function handleDesktopMenu(event: Event): void {
+  if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+  switch ((event as CustomEvent<string>).detail) {
+    case 'main-import': state.importOpen = true; break;
+    case 'main-library': workspace.setView('library'); break;
+    case 'main-downloads': workspace.setView('downloads'); break;
+    case 'main-translations': workspace.openTranslationTasks(); break;
+    case 'main-focus':
+      workspace.setView('library');
+      workspace.setPanel('reader');
+      toggleFocusMode();
+      break;
+  }
+}
+
 function afterImport(id?: string): void {
   workspace.setView('library');
   if (id) workspace.selectPaper(id);
@@ -95,6 +110,7 @@ onMounted(() => {
     onSave: (widths) => workspace.saveUiState({ panelWidths: widths }),
   });
   lifecycle = new window.AbortController();
+  window.addEventListener('zhiyue-menu', handleDesktopMenu, { signal: lifecycle.signal });
   // 界面状态可能晚于挂载到达；拿到栏宽后重算布局，不用重新挂载。
   watch(
     () => state.panelWidths,

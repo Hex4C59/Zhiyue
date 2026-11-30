@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewWindow, WindowEvent};
 
@@ -404,6 +404,33 @@ fn hide_on_close(window: &WebviewWindow) {
     });
 }
 
+fn build_window_menu(window: &WebviewWindow) -> tauri::Result<()> {
+    let item = |id: &str, label: &str| MenuItem::with_id(window, id, label, true, None::<&str>);
+    let import = item("main-import", "导入 PDF…")?;
+    let hide = item("main-hide", "隐藏到托盘")?;
+    let separator = PredefinedMenuItem::separator(window)?;
+    let file = Submenu::with_items(window, "文件(&F)", true, &[&import, &separator, &hide])?;
+    let library = item("main-library", "文献库")?;
+    let focus = item("main-focus", "切换专注阅读")?;
+    let view = Submenu::with_items(window, "视图(&V)", true, &[&library, &focus])?;
+    let downloads = item("main-downloads", "下载任务")?;
+    let translations = item("main-translations", "翻译任务…")?;
+    let tasks = Submenu::with_items(window, "任务(&T)", true, &[&downloads, &translations])?;
+    let update = item("main-update", "检查更新…")?;
+    let help = Submenu::with_items(window, "帮助(&H)", true, &[&update])?;
+    window.set_menu(Menu::with_items(window, &[&file, &view, &tasks, &help])?)?;
+    let main = window.clone();
+    window.on_menu_event(move |_, event| match event.id.as_ref() {
+        "main-hide" => { let _ = main.hide(); }
+        "main-update" => update::check_updates(main.app_handle().clone(), false),
+        id @ ("main-import" | "main-library" | "main-focus" | "main-downloads" | "main-translations") => {
+            let _ = main.eval(format!("window.dispatchEvent(new CustomEvent('zhiyue-menu', {{detail: '{id}'}}))"));
+        }
+        _ => {}
+    });
+    Ok(())
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "显示 Zhiyue", true, None::<&str>)?;
     let check_update = MenuItem::with_id(app, "update", "检查更新", true, None::<&str>)?;
@@ -456,6 +483,7 @@ pub fn run() {
                 .ok_or("缺少主窗口配置。")?;
             // 在窗口加载前清理，避免 WebView 已打开旧存储后目录被占用。
             hide_on_close(&window);
+            build_window_menu(&window)?;
             build_tray(app.handle()).map_err(|error| format!("无法创建托盘菜单：{error}"))?;
             if let Err(error) = spawn_sidecar(app.handle(), &window) {
                 fail_startup(&window, &error);

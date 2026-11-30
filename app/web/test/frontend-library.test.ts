@@ -19,6 +19,31 @@ test('Vue 3 挂载全部面板，文献筛选与收藏保留节点和未读状�
   assert.equal(page.$('[data-paper]').dataset.paper, 'L002');
 });
 
+test('桌面菜单切换视图、打开任务，并在模态对话框中保留操作现场', async t => {
+  const page = await fixture(t);
+  const { state } = page.workspace;
+  async function menu(detail: string) {
+    window.dispatchEvent(new window.CustomEvent('zhiyue-menu', { detail }));
+    await flush();
+  }
+  await menu('main-downloads');
+  assert.equal(state.view, 'downloads');
+  await menu('main-focus');
+  assert.equal(state.view, 'library');
+  assert.equal(state.panel, 'reader');
+  assert.equal(page.$('#toggle-focus-mode').getAttribute('aria-pressed'), 'true');
+  await menu('main-focus');
+  assert.equal(page.$('#toggle-focus-mode').getAttribute('aria-pressed'), 'false');
+  await menu('main-import');
+  assert.ok(page.$('.import-file'));
+  await menu('main-translations');
+  assert.equal(state.translationOpen, false);
+  click(page.$('.import-head .icon-button'));
+  await flush();
+  await menu('main-translations');
+  assert.ok(page.$('.translation-task-body'));
+});
+
 test('选中仅存其他版本的分类时显示关联文献，防止拖错主版本', async (t) => {
   const page = await fixture(t);
   const { state } = page.workspace;
