@@ -4,6 +4,7 @@ import json,re,urllib.parse
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from arxiv_identity import arxiv_identity
 from common import load,save,atomic_text,csv_text,normalize_doi,sha256,rel,within,now,safe_url,meta
 
 LINK=re.compile(r'\[([^\]]*)\]\((?:<([^>]+)>|([^\n]*?))\)')
@@ -42,7 +43,9 @@ def normalize_source(root,path,data,fallback_id=''):
  venues=(data.get(key) for key in ('期刊或会议','期刊','venue','期刊_原清单'))
  venue=next((v.strip() for v in (*venues,metadata.get('venue')) if isinstance(v,str) and v.strip() not in ('','待核实')), '待核实')
  citation_pages=metadata.get('pages')
- return {'citationPages':citation_pages.strip() if isinstance(citation_pages,str) else '',
+ arxiv_id=next((ident for key in ('arxiv_id','landing_page','pdf_url','source_url','来源URL','DOI','doi')
+                if (ident:=arxiv_identity(data.get(key))[0])), '')
+ return {'arxiv_id':arxiv_id,'citationPages':citation_pages.strip() if isinstance(citation_pages,str) else '',
          'literature_id':lid,'title':pick(data,'题名','英文题名','title',default='待核实'),'doi':normalize_doi(pick(data,'DOI','doi',default='')),'authors':pick(data,'作者','authors','作者_原清单',default=[]),'year':pick(data,'年份','year','对应期刊出版年',default='待核实'),'venue':venue,'version':pick(data,'归档版本','版本','version',default='待核实'),'document_type':pick(data,'文献类型','document_type',default='待核实'),'file':rel(root,file) if file.exists() else None,'source_record':rel(root,path),'pages':pick(data,'PDF页数','pdf_pages'),'sha256':str(pick(data,'SHA-256','SHA256','sha256',default='')).casefold() or None,'source_url':safe_url(pick(data,'来源URL','来源','pdf_url','source_url',default='')),'downloaded_date':pick(data,'下载日期','downloaded_date',default='待核实'),'file_exists':file.exists(),'format':file.suffix.lstrip('.').upper() if file.exists() else 'unknown'}
 
 class ArchiveDigests:

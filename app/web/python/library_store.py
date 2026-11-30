@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'downloader'))
+from discovery import filter_candidates, parse_arxiv
 from categories import library_lock
 from common import atomic_text, load, normalize_doi, save
 from library import md_rows, pick, publication_time
@@ -77,6 +78,8 @@ def save_publication(root, payload):
 
 
 def execute(root, operation, payload):
+    if operation == 'discovery.arxiv':
+        return parse_arxiv(payload['xml'])
     if operation == 'catalog.primary':
         with database.reader(root) as db:
             row = db.execute('SELECT file FROM catalog_papers WHERE id=?', (payload['id'],)).fetchone()
@@ -107,6 +110,8 @@ def execute(root, operation, payload):
                      'scope_note': header.get('scope_note', '')} for key, text in
                     db.execute('SELECT id,details FROM download_batches ORDER BY id DESC') for header in [json.loads(text)]]
     with database.transaction(root) as db:
+        if operation == 'discovery.filter':
+            return filter_candidates(db, payload)
         if operation.startswith('translation.progress.'):
             db.execute('''CREATE TABLE IF NOT EXISTS translation_progress (
                 scope TEXT, position INTEGER, original TEXT NOT NULL, translated TEXT NOT NULL,

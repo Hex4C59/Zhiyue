@@ -1,3 +1,4 @@
+import { discoverPapers } from './paperDiscovery.js';
 import { statusError } from './errors.js';
 import type {
   Chat, ChatEvent, ChatNoteDraft, ChatServiceOptions, DynamicTool, JobRecord, LibraryPaper,
@@ -9,6 +10,16 @@ const object = (properties: Record<string, unknown>, required: string[] = []): D
   ({ type: 'object', properties, required, additionalProperties: false });
 
 export const dynamicTools: DynamicTool[] = [
+  {
+    type: 'function', name: 'discover_papers',
+    description: '联网按研究主题发现库外论文。返回题名、摘要、来源链接和 nextPage。换检索词或来源及翻页时沿用同一 searchId。',
+    inputSchema: object({ query: stringSchema, searchId: stringSchema,
+      source: { type: 'string', enum: ['openalex', 'crossref', 'arxiv', 'google_scholar'] }, page: { type: 'integer', minimum: 1, maximum: 800 },
+      category: { type: 'string', description: 'arXiv 学科代码，如 cs.SD、eess.AS' },
+      submittedFrom: { type: 'string', description: 'arXiv 首次提交起始日期 YYYY-MM-DD' },
+      submittedTo: { type: 'string', description: 'arXiv 首次提交截止日期 YYYY-MM-DD' },
+      fromYear: { type: 'integer' }, toYear: { type: 'integer' } }, ['query']),
+  },
   { type: 'function', name: 'library_search', description: '按题名、作者、文献编号或DOI搜索本地文献库，返回真实归档信息。', inputSchema: object({ query: stringSchema }, ['query']) },
   {
     type: 'function', name: 'read_library_doc',
@@ -144,6 +155,7 @@ export const dynamicTools: DynamicTool[] = [
 ];
 
 export interface ToolExecutionHost {
+  readonly root: string;
   readonly library: ChatServiceOptions['library'];
   readonly jobs: ChatServiceOptions['jobs'];
   readonly emit: (event: ChatEvent) => unknown;
@@ -216,7 +228,9 @@ export async function executeToolCall(
     return paper;
   };
   let result: unknown;
-  if (tool === 'library_search') {
+  if (tool === 'discover_papers') {
+    result = await discoverPapers(host.root, chat.id, args);
+  } else if (tool === 'library_search') {
     const lib = await host.library.getLibrary();
     const q = String(args.query || '').toLocaleLowerCase();
     result = lib.papers

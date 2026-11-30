@@ -132,7 +132,13 @@ Pi 的网页会话提供文献工具，支持流式回答、停止、论文上�
 
 斜杠命令与技能的关系：不带斜杠时模型按技能描述自行决定是否调用 `read_skill`；`/skill:<名称>` 是显式入口，直接把技能正文放进本轮提示，适合需要强制套用某个流程的场合。技能可写 `disable-model-invocation: true` 只保留命令入口，此时系统提示的能力清单不再列出该技能。想查看当前加载情况可发送 `/skills`，它会列出技能与扫描诊断；`/compact [说明]` 调用 Pi 的会话压缩，把摘要写回同一会话文件，被中断的回答不会重试。
 
-Pi Agent 可用的具名工具：`library_search`、`library_categories`、`create_category`、`rename_category`、`delete_category`、`delete_categories`、`move_paper`、`move_papers`、`propose_paper_classification`、`read_library_doc`、`paper_outline`、`search_paper_text`、`read_paper_pages`、`render_paper_page`、`download_papers`、`continue_download_batch`、`get_download_status`、`read_skill`、`draft_note`、`draft_document`。`read_library_doc` 只读 README、`notes/`、`synthesis/`、`outputs/` 的 Markdown/文本并支持分段；`paper_outline` 读取 PDF 内嵌目录；`search_paper_text` 在单篇论文文字层中定位关键词；`render_paper_page` 把扫描页、图表或公式渲染成图片。工具结果提供真实任务 ID 与状态；聊天中创建的任务也会进入任务中心。`download_papers` 与 `continue_download_batch` 直接入队，归档前只做自动身份核验，没有逐篇确认；`draft_note` 把单篇笔记草稿交给网页预览，`draft_document` 把综合或成果草稿交给预览；写入前都需要用户确认，不能由模型直接覆盖已有文件。分类工具中 `create_category`、`rename_category`、`move_paper` 直接执行并刷新侧栏。多个删除请求合并到同一张卡片，核对并勾选后点「将所选移入回收站」。含原文、来源记录、文献索引或批次引用的目录会保留，卡片会显示具体文件或引用编号，便于核对。多篇移动可直接告诉助手每个目标分类及对应的 L 编号。助手一次提交任务，可在任务中心查看已移动、已在目标和未完成的明细。
+在聊天中输入「找 2021 至 2025 年用自监督语音表征做跨语料库情感识别的论文，只给库里没有的，逐篇附摘要依据和来源」。助手可用 `discover_papers` 检索 OpenAlex、Crossref 和 arXiv，按年份翻页，并在同一会话的同一次检索中排除已返回的候选。服务端同时核对当前库的主版本和其他归档版本。结果提供 DOI 或 OpenAlex 链接，摘要不足以判断的条件可继续核实。OpenAlex 使用共享额度，可通过服务进程的 `OPENALEX_API_KEY` 配置自己的额度。
+
+服务进程配置 `SERPAPI_API_KEY` 后，普通主题检索优先使用 Google Scholar。每次通过 SerpApi 获取一页，结果附搜索片段和论文链接。额度耗尽或触及限流时，助手从 OpenAlex 第一页自动续查；该来源也不可用时转至 Crossref。同一次检索共用库内和跨来源查重记录。结果会标明实际来源。
+
+还可以说「去 arXiv 找 2025 年 1 月至 3 月在 cs.SD 首次提交的语音情感识别论文，只给库里没有的」。结果附版本链接、首次提交日期、学科分类和已登记的 DOI。归档索引中的 arXiv 摘要页、PDF 链接和预印本 DOI 均用于版本查重。重建书目索引会一并收录旧来源记录中的 `arxiv_id` 或 `landing_page`。
+
+Pi Agent 可用的具名工具：`discover_papers`、`library_search`、`library_categories`、`create_category`、`rename_category`、`delete_category`、`delete_categories`、`move_paper`、`move_papers`、`propose_paper_classification`、`read_library_doc`、`paper_outline`、`search_paper_text`、`read_paper_pages`、`render_paper_page`、`download_papers`、`continue_download_batch`、`get_download_status`、`read_skill`、`draft_note`、`draft_document`。`read_library_doc` 只读 README、`notes/`、`synthesis/`、`outputs/` 的 Markdown/文本并支持分段；`paper_outline` 读取 PDF 内嵌目录；`search_paper_text` 在单篇论文文字层中定位关键词；`render_paper_page` 把扫描页、图表或公式渲染成图片。工具结果提供真实任务 ID 与状态；聊天中创建的任务也会进入任务中心。`download_papers` 与 `continue_download_batch` 直接入队，归档前只做自动身份核验，没有逐篇确认；`draft_note` 把单篇笔记草稿交给网页预览，`draft_document` 把综合或成果草稿交给预览；写入前都需要用户确认，不能由模型直接覆盖已有文件。分类工具中 `create_category`、`rename_category`、`move_paper` 直接执行并刷新侧栏。多个删除请求合并到同一张卡片，核对并勾选后点「将所选移入回收站」。含原文、来源记录、文献索引或批次引用的目录会保留，卡片会显示具体文件或引用编号，便于核对。多篇移动可直接告诉助手每个目标分类及对应的 L 编号。助手一次提交任务，可在任务中心查看已移动、已在目标和未完成的明细。
 
 ## 文件职责与保存
 
