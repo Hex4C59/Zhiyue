@@ -106,8 +106,8 @@ jobs:
           $signature = (Get-Content -LiteralPath $signaturePath -Raw).Trim()
           $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$($installer.Name)"
           $notes = "Zhiyue $($env:VERSION)"
-          if ($env:VERSION -eq '0.3.0') {
-            $notes += '。批量翻译可提前解析下一篇，并可从中断处续译。新增桌面菜单和单篇翻译记录清理。'
+          if ($env:VERSION -eq '0.4.0') {
+            $notes += '。助手可联网检索论文并记录筛选结论，本地检索支持分页与相关性排序，新增摘要补全（含扫描件 OCR）。'
           }
           $manifest = [ordered]@{
             version = $env:VERSION
@@ -139,9 +139,9 @@ jobs:
 
             由 GitHub Actions 构建并签名的 Windows 安装包。
 
-            - 批量翻译可在模型翻译时提前解析下一篇。中断后点击「重试未完成」可接着已保存的段落翻译。
-            - 翻译任务支持清理单篇历史，译本仍可打开和导出。
-            - 桌面主窗口新增「文件」「视图」「任务」「帮助」菜单。
+            - 助手可联网按主题检索库外论文（OpenAlex、Crossref、arXiv、Google Scholar），自动排除库内已有版本，并记录筛选结论。
+            - 本地库检索支持多词匹配、相关性排序与分页，中文查询也能命中英文题名文献。
+            - 新增摘要补全：先查书目服务，再从本地 PDF 文字层抽取，扫描件用 MinerU OCR。摘要存入库文件，支持按研究内容检索。
 
             [完整变更记录](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md)
           files: |

@@ -223,7 +223,7 @@ flowchart LR
 | 用户问题 | 最多 5 万字符 | 每轮 |
 | 图片附件 | 上传文件的原始字节，按 base64 图像块发送；模型不支持图片时报错 | 提交时 |
 | 其他附件 | `extract.py` 提取的文本：PDF 未指定页时取前 8 页，单项文本上限 10 万字符；Office 取正文 XML；同时附上传文件的绝对路径 | 提交时 |
-| 工具结果 | `library_search` 最多 20 条（编号、题名、年份、DOI、相对路径、笔记入口）；`read_paper_pages` 每次最多 12 页逐页文本，单次输出上限约 800 KB；`read_library_doc` 单次最多 12 万字符；`search_paper_text` 最多 20 条命中；`paper_outline` 最多 200 条书签；`render_paper_page` 返回一页 PNG（base64） | 调用时 |
+| 工具结果 | `library_search` 每页 1–50 条（默认 20），按字段相关性排序，返回 total 与 nextOffset 支持翻页；`read_paper_pages` 每次最多 12 页逐页文本，单次输出上限约 800 KB；`read_library_doc` 单次最多 12 万字符；`search_paper_text` 最多 20 条命中；`paper_outline` 最多 200 条书签；`render_paper_page` 返回一页 PNG（base64） | 调用时 |
 | 中文精读翻译 | MinerU 在本机解析，发送正文、图表标题与术语上下文（论文题名最多 240 字符、摘录最多 700 字符） | 提交翻译或重新生成后，分批发给所选模型 |
 
 选中文献只决定首轮提示，不限制读取范围：`read_paper_pages` 接受任何已索引的 L 编号，库内全部文献都在模型可达范围内；会话历史中出现过的页文本会随后续轮次再次发送。PDF 原件、全库索引、其他会话内容、`~/.pi/agent` 中的凭据不会被自动发送。
@@ -236,7 +236,7 @@ flowchart LR
 
 | 工具 | 可达范围 | 影响 | 确认 |
 | --- | --- | --- | --- |
-| `library_search` | 全库索引 | 只读 | 无 |
+| `library_search` | 全库索引 | 只读；多词 AND 匹配、字段权重排序、分页（offset 至 2000）；摘要存入 `abstracts` 表且不随书目重建清空；来源 `openalex`、`crossref`、`manual` 优先，其次 `pdf`（文字层），扫描件由 `pdf_abstract.py` 调 `mineru-kit` 做首页 OCR 并记为 `ocr`；`ocr` 优先级最低，可被其他来源覆盖 | 无 |
 | `library_categories` | `papers/` 分类树 | 只读目录名、显示名与各级文献数 | 无 |
 | `read_paper_translation` | 任意已索引 L 编号的已完成中文译本 | 只读与当前原文 SHA-256 匹配的最新 `zh.md`，单文件最多 3 MB，单次最多 12 万字符；拒绝符号链接与越界 | 无；原文超过 100 MB 或尚无匹配译本时返回 `available: false` |
 | `create_category` | `papers/` 下分类目录 | 独占 `mkdir` 新建顶层或子文件夹，顶层接续两位编号 | 无；同名或非法名称被拒绝 |
@@ -250,6 +250,9 @@ flowchart LR
 | `search_paper_text` | 任意已索引 L 编号，最多 300 页 | 只读文字层，最多 20 条命中 | 无 |
 | `read_paper_pages` | 任意已索引 L 编号，每次 1 至 12 个物理页 | 只读原文，45 秒超时，输出上限约 800 KB | 无 |
 | `render_paper_page` | 任意已索引 L 编号，单页 | 只读原文，写 `.zhiyue/cache` 预览缓存，返回 PNG | 无 |
+| `discover_papers` | 每页最多 20 条，页号 1 至 800 | 向 OpenAlex、Crossref、arXiv 或 Google Scholar 取书目，在每库 SQLite 核对主版本与其他版本 | 无写入原文；记 `discovery_rounds`、`discovery_pool`、`discovery_keys` |
+| `judge_search_candidates` | 单次 1 至 50 条判定 | 写 `discovery_pool.judgment`，未命中的 identity 回给调用方 | 无 |
+| `get_search_candidates` | 单次 1 至 100 条 | 读候选池并返回逐页进度，供收尾报告 | 无 |
 | `download_papers` | 新批次，单次 1 至 500 条 | 联网后入队 `import → download → archive`，写 `papers/`、README、来源记录与批次 | 无二次确认；归档前由 `validation.verify` 自动比对首页题名与 DOI 或第一作者，未通过项留在批次 |
 | `continue_download_batch` | 已有批次 | 入队 download、verify、archive、ieee、collect | 无；`submit` 只对 ieee 生效 |
 | `get_download_status` | 单个任务 | 只读任务与日志 | 无 |
