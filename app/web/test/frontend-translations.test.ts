@@ -429,6 +429,7 @@ test('汇总分别展示成功、跳过、失败和取消，取消收尾后只�
   assert.deepEqual(request.paperIds, ['L003', 'L004', 'L005', 'L006', 'L008']);
   assert.equal(request.model, 'test/sonnet');
   assert.equal(request.regenerate, true);
+  assert.equal(request.retryBatchId, 'history-batch');
   assert.notEqual(request.requestId, 'history-request');
   assert.equal(page.translations.batches.length, 2);
   assert.match(page.$('#translation-tasks').textContent, /0\/5/);
@@ -468,6 +469,37 @@ test('删除历史批次需要确认，取消后仍可查看逐篇记录', async
   await until(() => !batch(page) && !page.$('.confirm-dialog'));
   assert.equal(document.activeElement, page.$('[data-translation-history]'));
   assert.match(page.$('.translation-task-body').textContent, /暂无翻译任务/);
+});
+
+test('单篇恢复记录可取消或确认删除，其他窗口的删除事件同步生效', async t => {
+  const translations = history(['completed', 'failed', 'running']);
+  translations.batches = [];
+  for (const job of translations.jobs) delete job.batchId;
+  translations.jobs[0]!.stage = '从已有译本恢复';
+  const route = '/api/translations/jobs/history-job-1/delete';
+  const page = await translationFixture(t, { translations, translationApi: async (call, next) => {
+    if (call.path !== route) return next();
+    assert.equal(call.method, 'POST');
+    return { ...translations, revision: 1, jobs: translations.jobs.slice(1) };
+  } });
+  await openTasks(page);
+  assert.equal(page.$('[data-translation-job-delete="history-job-3"]'), null);
+  const remove = page.$('[data-translation-job-delete="history-job-1"]');
+  click(remove);
+  await until(() => !!page.$('.confirm-dialog[open]'));
+  assert.match(page.$('.confirm-dialog').textContent, /L001/);
+  click(page.$('.confirm-actions .subtle'));
+  await until(() => !page.$('.confirm-dialog'));
+  assert.equal(document.activeElement, remove);
+  assert.equal(page.calls.filter(call => call.path === route).length, 0);
+  click(remove);
+  await until(() => !!page.$('[data-confirm-accept]'));
+  click(page.$('[data-confirm-accept]'));
+  await until(() => !page.$('[data-translation-job="history-job-1"]'));
+  assert.ok(page.$('[data-translation-job="history-job-2"]'));
+  page.events.message({ type: 'pdfTranslationQueue', revision: 2, deletedJobId: 'history-job-2' });
+  await until(() => !page.$('[data-translation-job="history-job-2"]'));
+  assert.ok(page.$('[data-translation-job="history-job-3"]'));
 });
 
 test('关闭翻译窗口后继续接收任务进度，重开仍展示原批次且不重复提交', async (t) => {

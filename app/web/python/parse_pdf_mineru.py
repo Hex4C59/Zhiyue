@@ -91,7 +91,9 @@ def _collect_images(text: str, md_dir: Path, images_out: Path) -> tuple[str, int
             resolved = source.resolve(strict=True)
         except OSError:
             return None
-        if not resolved.is_file() or resolved.suffix.lower() not in IMAGE_EXTS:
+        if resolved != source or not resolved.is_relative_to(md_dir) or not resolved.is_file():
+            return None
+        if resolved.suffix.lower() not in IMAGE_EXTS:
             return None
         if resolved in copied:
             return copied[resolved]
@@ -154,6 +156,17 @@ def _collect_images(text: str, md_dir: Path, images_out: Path) -> tuple[str, int
 
 def parse_pdf(args):
     send('progress', percent=2, stage='准备解析原文 PDF')
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import translation_parse_cache as cache
+    root = args.root.resolve(strict=True)
+    if args.work.parent != root / '.zhiyue/tmp' or args.work.resolve(strict=True) != args.work:
+        raise ParseError('解析工作目录无效。')
+    cache_key = cache.parser_key(args.source_hash, args.mineru)
+    cached = cache.restore(root, args.work, cache_key)
+    if cached is not None:
+        send('progress', percent=30, stage='已复用原文解析')
+        send('parsed', markdown=str(args.work / 'parsed/source.md'), images=cached, fingerprint=cache_key)
+        return
     snapshot = args.work / 'source.pdf'
     shutil.copyfile(args.source, snapshot)
     if digest(snapshot) != args.source_hash:
@@ -197,7 +210,8 @@ def parse_pdf(args):
     from numeric_tables import restore_numeric_tables
     text, table_images = restore_numeric_tables(text, snapshot, images_out)
     (parsed_dir / 'source.md').write_text(text, encoding='utf-8')
-    send('parsed', markdown=str(parsed_dir / 'source.md'), images=image_count + table_images)
+    cache.publish(root, args.work, cache_key)
+    send('parsed', markdown=str(parsed_dir / 'source.md'), images=image_count + table_images, fingerprint=cache_key)
 
 
 def publish(args):
@@ -213,7 +227,12 @@ def publish(args):
     check_path(root, staging, directory=True)
     check_path(root, staging / 'zh.md')
     check_path(root, staging / 'result.json')
+    import library_db
     with library_lock(root, timeout=5):
+        with library_db.reader(root) as db:
+            primary = db.execute('SELECT file FROM catalog_papers WHERE id=?', (args.paper,)).fetchone()
+        if not primary or not primary[0] or root / primary[0] != args.source:
+            raise ParseError('翻译期间主文件已变更，请重新翻译。')
         source = check_path(root / 'papers', args.source)
         if digest(source) != args.source_hash:
             raise ParseError('翻译期间原文已更换，请重新翻译。')

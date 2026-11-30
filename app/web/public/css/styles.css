@@ -483,6 +483,7 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
 .translation-batch h3 { font-size:13px; margin:0 0 8px; }
 .translation-job { padding:10px 0; border-top:1px solid var(--line); min-width:0; }
 .translation-job-heading { display:flex; align-items:baseline; gap:8px; font-size:12px; }
+.translation-job-delete { margin-left:auto; align-self:center; flex:none; }
 .translation-job-heading .paper-id { flex:none; }
 .translation-job-title { min-width:0; overflow-wrap:anywhere; }
 .translation-job-stage {

@@ -66,11 +66,11 @@ async function refresh(): Promise<void> {
   }
 }
 
-async function start(): Promise<void> {
+async function start(resume = false): Promise<void> {
   const model = activeModel.value;
   if (busy.value || active.value || submitted.value || !status.value?.engineAvailable || !model) return;
   const paperId = props.paperId;
-  const request = result.value ? { model, regenerate: true } : { model };
+  const request = result.value && !resume ? { model, regenerate: true } : { model };
   busy.value = true;
   failure.value = '';
   ++version;
@@ -148,7 +148,9 @@ onBeforeUnmount(() => {
     </template>
     <button v-else-if="status" type="button" class="button subtle" data-translation-start
       :disabled="busy || !status.engineAvailable || !activeModel"
-      @click="start">{{ busy ? '正在提交…' : startLabel }}</button>
+      @click="start()">{{ busy ? '正在提交…' : startLabel }}</button>
+    <button v-if="result && !progressJob && job?.key && job.model === activeModel && ['failed','cancelled'].includes(job.status)"
+      type="button" class="button subtle" :disabled="busy || !status?.engineAvailable" @click="start(true)">继续上次翻译</button>
     <template v-if="status && !progressJob">
       <span v-if="!status.engineAvailable" class="pdf-translation-detail">请按 README 安装 MinerU 解析环境</span>
       <span v-else-if="!activeModel" class="pdf-translation-detail">请在「模型与密钥」中配置模型</span>

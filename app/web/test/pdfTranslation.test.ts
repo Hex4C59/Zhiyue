@@ -9,6 +9,8 @@ import { createApp } from '../src/server.js';
 import {
   PDF_TRANSLATION_REVISION, splitMarkdownBlocks, translateMarkdownBlocks,
 } from '../src/lib/pdfTranslationWorker.js';
+import { resolvePython } from '../src/lib/python.js';
+import { runTranslationWorker } from '../src/lib/pdfTranslationWorker.js';
 import type { TranslationModel } from '../src/lib/pdfTranslationWorker.js';
 import type { PdfTranslationMarkdown, PdfTranslationStatus } from '../shared/pdfTranslation.js';
 
@@ -169,6 +171,57 @@ test('切块自动清洗 docvortex 噪声、规范层级与列表、跳过作者
   assert.match(markdown, /1\. Busso, C\., 2008\. IEMOCAP database\./);
   assert.doesNotMatch(markdown, /译:1\. Busso/);
   assert.match(markdown, /译:Supplementary notes for the dataset\./);
+});
+
+test('分组只重试缺项、重复和空译文，乱序结果按原段落拼接', async () => {
+  const blocks = Array.from({ length: 8 }, (_, i) => ({ kind: 'prose' as const, text: `Paragraph ${i+1}` }));
+  const calls: number[][] = [];
+  const result = await translateMarkdownBlocks(blocks, { ...model, complete: async (_mode, prompt) => {
+    const ids = JSON.parse(prompt.slice(prompt.indexOf('['))).map((v: {id: number}) => v.id) as number[];
+    calls.push(ids);
+    return JSON.stringify((calls.length === 1 ? [8, 7, 6, 5, 4, 2, 1, 1] : ids).map(id =>
+      ({ id, output: calls.length === 1 && id === 4 ? ' ' : `译${id}` })));
+  } }, AbortSignal.timeout(3000));
+  assert.deepEqual(calls, [[1,2,3,4,5,6,7,8], [1,3,4]]);
+  assert.equal(result.markdown.trim(), blocks.map((_,i) => `译${i+1}`).join('\n\n'));
+});
+
+test('重新启动工作器按段续译，换轮次重新翻译', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'translation-resume-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'input.pdf');
+  const script = path.join(root, 'parser.py');
+  await writeFile(source, 'sample');
+  await writeFile(script, [
+    'import json,sys,pathlib',
+    'work=pathlib.Path(sys.argv[sys.argv.index("--work")+1])',
+    'md=work/"source.md"',
+    'md.write_text("First paragraph.\\n\\nSecond paragraph.\\n\\nThird paragraph.")',
+    'print(json.dumps(dict(type="parsed", markdown=str(md), images=0, fingerprint="a"*64)))',
+  ].join('\n'));
+  async function attempt(round: string, interrupt = false) {
+    const work = await mkdtemp(path.join(root, 'work-'));
+    const controller = new AbortController();
+    const sent: string[] = [];
+    const run = runTranslationWorker({ root, paperId: 'L001', source, sourceHash: sha256('sample'), work,
+      script, python: resolvePython(), mineru: 'fixture', generation: round, signal: controller.signal,
+      progress: (_, stage) => { if (interrupt && /翻译正文 \(1\//.test(stage)) controller.abort(); },
+      model: { ...model, maxOutputTokens: 8, complete: async (_, text, signal) => {
+        sent.push(text);
+        if (interrupt && text.startsWith('Second')) {
+          await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+          signal.throwIfAborted();
+        }
+        return `译${text}`;
+      } },
+    });
+    if (interrupt) await assert.rejects(run);
+    else assert.equal((await run).sections, 3);
+    return sent;
+  }
+  await attempt('one', true);
+  assert.deepEqual(await attempt('one'), ['Second paragraph.', 'Third paragraph.']);
+  assert.equal((await attempt('two')).length, 3);
 });
 
 test('批量 JSON 格式错误时自动降级为逐段翻译，顽固单段异常安全回退原文', async () => {

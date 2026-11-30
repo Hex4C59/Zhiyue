@@ -72,6 +72,7 @@ export interface PdfTranslationBatchRequest {
   requestId: string;
   paperIds: string[];
   model: string;
+  retryBatchId?: string;
   regenerate?: boolean;
 }
 
@@ -102,7 +103,7 @@ export interface PdfTranslationEvent {
 }
 
 export type PdfTranslationQueueEvent = { type: 'pdfTranslationQueue'; revision: number } & (
-  { batch: PdfTranslationBatch; jobs: PdfTranslationJob[] } | { cancelledBatchId: string } | { deletedBatchId: string }
+  { batch: PdfTranslationBatch; jobs: PdfTranslationJob[] } | { cancelledBatchId: string } | { deletedBatchId: string } | { deletedJobId: string }
 );
 
 export type PdfTranslationServiceEvent = PdfTranslationEvent | PdfTranslationQueueEvent;

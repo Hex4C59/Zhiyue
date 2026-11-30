@@ -380,8 +380,10 @@ export class PiClient extends EventEmitter implements AssistantClient {
     const id = `${model.provider}/${model.id}`;
     // 同一篇论文的各翻译批次共用一个 sessionId，既满足 opencode-go 等需要会话路由的服务商，也利于复用上下文缓存。
     const sessionId = randomUUID();
+    const maxOutputTokens = Math.min(typeof model.maxTokens === 'number' ? model.maxTokens : 8192, 8192);
     return {
       id,
+      maxOutputTokens,
       fingerprint: JSON.stringify([id, model.api, model.baseUrl]),
       complete: async (mode, text, signal, retry, context) => {
         const instructions = [
@@ -411,7 +413,7 @@ export class PiClient extends EventEmitter implements AssistantClient {
               role: 'user', timestamp: Date.now(),
               content: mode === 'batch' ? text : `Translate the following paragraph. Return only the translation.\n\n${text}`,
             }],
-          }, { signal, maxTokens: Math.min(typeof model.maxTokens === 'number' ? model.maxTokens : 8192, 8192), sessionId });
+          }, { signal, maxTokens: maxOutputTokens, sessionId });
         } catch (error) {
           if (signal.aborted) throw signal.reason;
           throw Object.assign(statusError('模型调用失败，请检查配置或稍后重试。', 502), { cause: error });

@@ -33,7 +33,12 @@ def save(db, payload):
     command = f'INSERT INTO translation_jobs ({COLUMNS}) VALUES ({VALUES})'
     if payload.get('update'):
         command += f' ON CONFLICT(id) DO UPDATE SET {MUTABLE}'
-    db.executemany(command, (tuple(job.get(k) for k in FIELDS) for job in payload.get('jobs', [])))
+    jobs = payload.get('jobs', [])
+    db.executemany(command, (tuple(job.get(k) for k in FIELDS) for job in jobs))
+    # 发布和终态写入分离；只在完成状态提交时回收该轮次的译段。
+    finished = [(job['paperId'], job['key']) for job in jobs if job['status'] == 'completed' and job.get('key')]
+    if finished and db.execute("SELECT 1 FROM sqlite_master WHERE name='translation_progress'").fetchone():
+        db.executemany('DELETE FROM translation_progress WHERE paperId=? AND generation=?', finished)
 
 
 def snapshot(db):
@@ -92,6 +97,17 @@ def products(root, diagnostics):
                 diagnostics.append((f'{paper.name}/{version.name}', str(exc)))
 
 
+def delete_job(db, job_id):
+    job = db.execute('SELECT * FROM translation_jobs WHERE id=?', (job_id,)).fetchone()
+    if not job or job['batchId'] is not None:
+        raise ValueError('单篇翻译记录不存在。')
+    if job['status'] not in ('completed', 'skipped', 'cancelled', 'failed'):
+        raise ValueError('请等待单篇翻译结束后再删除记录。')
+    if job['status'] == 'completed' and job['key']:
+        db.execute('INSERT OR IGNORE INTO translation_omitted_results VALUES (?,?)', (job['paperId'], job['key']))
+    db.execute('DELETE FROM translation_jobs WHERE id=?', (job_id,))
+
+
 def delete_batch(db, batch_id):
     if not db.execute('SELECT 1 FROM translation_batches WHERE id=?', (batch_id,)).fetchone():
         raise ValueError('翻译批次不存在。')
@@ -145,9 +161,12 @@ def recover(db, root):
 def execute(root, action, payload):
     root = root.resolve(strict=True)
     with library_db.transaction(root) as db:
-        if action in ('load', 'deleteBatch'):
+        if action in ('load', 'deleteBatch', 'deleteJob'):
             db.execute('''CREATE TABLE IF NOT EXISTS translation_omitted_results
                        (paperId TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(paperId,key))''')
+        if action == 'deleteJob':
+            delete_job(db, payload['id'])
+            return {}
         if action == 'deleteBatch':
             delete_batch(db, payload['id'])
             return {}

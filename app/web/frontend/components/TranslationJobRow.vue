@@ -4,6 +4,8 @@ import { activeTranslationJob, type PdfTranslationJob } from '../../shared/pdfTr
 import { titleOf } from '../lib/content';
 import { useWorkspace } from '../lib/workspace';
 
+import Icon from './Icon.vue';
+const emit = defineEmits<{ requestDelete: [job: PdfTranslationJob, trigger: HTMLButtonElement] }>();
 const props = defineProps<{ job: PdfTranslationJob }>();
 const w = useWorkspace();
 const paper = computed(() => w.paperById.value.get(props.job.paperId));
@@ -16,6 +18,10 @@ const title = computed(() => paper.value ? titleOf(paper.value) : '文献已不�
     <div class="translation-job-heading">
       <span class="paper-id">{{ job.paperId }}</span>
       <span class="translation-job-title" :title="title">{{ title }}</span>
+      <button v-if="!job.batchId && !activeTranslationJob(job)" type="button" class="icon-button translation-job-delete"
+        :aria-label="`删除 ${job.paperId} 的翻译记录`" title="删除单篇翻译记录" :data-translation-job-delete="job.id"
+        :disabled="w.state.translationCancelling.has(job.id)"
+        @click="emit('requestDelete', job, $event.currentTarget as HTMLButtonElement)"><Icon name="trash" /></button>
     </div>
     <div class="translation-job-stage">
       <span>{{ job.stage }}</span>

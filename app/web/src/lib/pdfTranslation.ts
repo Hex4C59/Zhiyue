@@ -61,7 +61,7 @@ export function resolveMineruCommand(): string {
 export interface PdfTranslationOptions {
   root: string;
   python: string;
-  library: Pick<Library, 'getPaper' | 'safeFile'>;
+  library: Pick<Library, 'primaryPdf'>;
   getModel(modelId?: string): TranslationModel | undefined;
   emit(event: PdfTranslationServiceEvent): void;
   mineruCommand?: string;
@@ -90,13 +90,15 @@ export class PdfTranslationService {
   private readonly worker: typeof runTranslationWorker;
   private readonly history: TranslationHistory;
   private readonly queue: PdfTranslationQueue;
-  private hashCache?: { file: string; stamp: string; hash: string };
+  private readonly hashCache = new Map<string, string>();
+  private readonly hashReads = new Map<string, Promise<string>>();
 
   constructor(private readonly options: PdfTranslationOptions) {
     this.mineru = options.mineruCommand || resolveMineruCommand();
     this.worker = options.worker ?? runTranslationWorker;
     this.history = new TranslationHistory(options.root, options.python);
-    this.queue = new PdfTranslationQueue((entry, signal) => this.run(entry, signal), options.emit, this.history);
+    this.queue = new PdfTranslationQueue((entry, signal, begin) => this.run(entry, signal, begin),
+      options.emit, this.history, !options.worker);
   }
 
   async restore(): Promise<void> {
@@ -107,13 +109,8 @@ export class PdfTranslationService {
     for (const [item, message] of snapshot.diagnostics) console.warn('翻译历史回填', item, message);
   }
 
-  private async source(id: string): Promise<string> {
-    if (!/^L\d+$/.test(id)) throw statusError('文献编号无效。', 400);
-    const paper = await this.options.library.getPaper(id);
-    if (!paper?.file || !paper.file.startsWith('papers/') || path.extname(paper.file).toLowerCase() !== '.pdf') {
-      throw statusError('没有可用的原文 PDF。', 404);
-    }
-    return this.options.library.safeFile(paper.file);
+  private source(id: string): Promise<string> {
+    return this.options.library.primaryPdf(id);
   }
 
   private async hash(file: string): Promise<string> {
@@ -123,13 +120,26 @@ export class PdfTranslationService {
       return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
     };
     const before = await stamp();
-    if (this.hashCache?.file === file && this.hashCache.stamp === before) return this.hashCache.hash;
-    const digest = createHash('sha256');
-    for await (const chunk of createReadStream(file)) digest.update(chunk);
-    const hash = digest.digest('hex');
-    if (await stamp() !== before) throw statusError('原文正在变化，请稍后重试。', 409);
-    this.hashCache = { file, stamp: before, hash };
-    return hash;
+    const key = `${file}\0${before}`;
+    const cached = this.hashCache.get(key);
+    if (cached) {
+      this.hashCache.delete(key);
+      this.hashCache.set(key, cached);
+      return cached;
+    }
+    const pending = this.hashReads.get(key);
+    if (pending) return pending;
+    const read = (async () => {
+      const digest = createHash('sha256');
+      for await (const chunk of createReadStream(file)) digest.update(chunk);
+      if (await stamp() !== before) throw statusError('原文正在变化，请稍后重试。', 409);
+      const hash = digest.digest('hex');
+      this.hashCache.set(key, hash);
+      if (this.hashCache.size > 256) this.hashCache.delete(this.hashCache.keys().next().value!);
+      return hash;
+    })().finally(() => this.hashReads.delete(key));
+    this.hashReads.set(key, read);
+    return read;
   }
 
   private resultBase(root: string, id: string): string {
@@ -306,7 +316,10 @@ export class PdfTranslationService {
 
   private batchRequest(input: unknown): PdfTranslationBatchRequest {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw statusError('批次参数无效。', 400);
-    const { requestId, paperIds, model, regenerate } = input as Record<string, unknown>;
+    const { requestId, paperIds, model, regenerate, retryBatchId } = input as Record<string, unknown>;
+    if (retryBatchId !== undefined && (typeof retryBatchId !== 'string' || !/^[\w-]{1,128}$/.test(retryBatchId))) {
+      throw statusError('重试批次编号无效。', 400);
+    }
     if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(requestId)) {
       throw statusError('批次请求编号无效。', 400);
     }
@@ -324,7 +337,7 @@ export class PdfTranslationService {
     if (regenerate !== undefined && typeof regenerate !== 'boolean') {
       throw statusError('重新生成标志必须是布尔值。', 400);
     }
-    return { requestId, paperIds: unique, model, regenerate: regenerate === true };
+    return { requestId, paperIds: unique, model, regenerate: regenerate === true, retryBatchId };
   }
 
   async startBatch(input: unknown): Promise<PdfTranslationBatchSubmission> {
@@ -334,6 +347,11 @@ export class PdfTranslationService {
     const model = this.requireModel(request.model);
     const batch = await this.queue.batch(request, model.fingerprint);
     return { batch, snapshot: this.snapshot(), replayed: false };
+  }
+
+  async deleteJob(id: string): Promise<PdfTranslationSnapshot> {
+    await this.queue.deleteJob(id);
+    return this.snapshot();
   }
 
   async deleteBatch(id: string): Promise<PdfTranslationSnapshot> {
@@ -367,16 +385,19 @@ export class PdfTranslationService {
       }
       return { ...status, job: this.queue.forPaper(id) };
     }
-    if (!regenerate) {
+    const prior = this.queue.forPaper(id);
+    const resumeKey = !regenerate && prior?.model === model.id && ['failed', 'cancelled'].includes(prior.status) &&
+      prior.key?.startsWith(prefix) ? prior.key : null;
+    if (!regenerate && !resumeKey) {
       const cached = await this.latestResult(root, id, sourceHash, keys.filter((key) => key.startsWith(prefix)));
       if (cached) return { ...status, result: cached, updateAvailable: false, job: null };
     }
-    const key = regenerate ? prefix + randomBytes(12).toString('hex') : configKey;
+    const key = resumeKey ?? (regenerate ? prefix + randomBytes(12).toString('hex') : configKey);
     const job = await this.queue.single(id, model.id, model.fingerprint, regenerate, key);
     return { ...status, job };
   }
 
-  private async run(entry: TranslationQueueEntry, signal: AbortSignal): Promise<void> {
+  private async run(entry: TranslationQueueEntry, signal: AbortSignal, beginTranslation: () => Promise<void>): Promise<void> {
     const { job } = entry;
     let terminal: Partial<PdfTranslationJob>;
     let work: string | undefined;
@@ -395,7 +416,8 @@ export class PdfTranslationService {
       const keys = await this.resultKeys(root, job.paperId);
       const previous = await this.latestResult(root, job.paperId, sourceHash, keys);
       signal.throwIfAborted();
-      if (!entry.regenerate) {
+      const resumeGeneration = job.key?.startsWith(prefix) && job.key !== configKey;
+      if (!entry.regenerate && !resumeGeneration) {
         const cached = entry.skipAnyCached ? previous : await this.latestResult(
           root, job.paperId, sourceHash, keys.filter((key) => key.startsWith(prefix)),
         );
@@ -407,7 +429,7 @@ export class PdfTranslationService {
           return;
         }
       }
-      const key = entry.regenerate
+      const key = entry.regenerate || resumeGeneration
         ? job.key?.startsWith(prefix) ? job.key : prefix + randomBytes(12).toString('hex')
         : configKey;
       this.queue.update(entry, { key, stage: '准备翻译' });
@@ -417,7 +439,7 @@ export class PdfTranslationService {
       signal.throwIfAborted();
       const output = await this.worker({
         python: this.options.python, mineru: this.mineru, script: this.script,
-        source, sourceHash, work, model, signal,
+        source, sourceHash, work, model, signal, beginTranslation, root, paperId: job.paperId, generation: key,
         progress: (percent, stage) => {
           if (!signal.aborted && (percent > job.percent || job.stage !== stage)) {
             this.queue.update(entry, { percent: Math.max(percent, job.percent), stage });

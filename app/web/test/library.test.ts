@@ -100,6 +100,24 @@ test('旧索引能显示来源会议，手动补充经冷启动和索引重建�
   assert.equal(rebuilt?.citationPages, '15747–15760');
 });
 
+test('翻译按主键查当前库原文，状态写入与索引重建相互独立', async t => {
+  const a = await fixture(t), b = await fixture(t);
+  t.mock.method(a.library, '_data', () => assert.fail('翻译不应加载全库索引'));
+  t.mock.method(a.library, '_reading', () => assert.fail('翻译不应加载阅读状态'));
+  const file = await a.library.primaryPdf('L001');
+  assert.notEqual(file, await b.library.primaryPdf('L001'));
+  libraryDbSync(a.root, 'state.patch', { id: 'L001', fields: { starred: true } });
+  assert.equal(await a.library.primaryPdf('L001'), file);
+  const moved = 'papers/moved.pdf';
+  await a.put(moved, '%PDF-moved');
+  seed(a.root, 'catalog', { records: [{ ...a.records[0], file: moved }] });
+  assert.equal(await a.library.primaryPdf('L001'), await realpath(path.join(a.root, moved)));
+  const alias = 'papers/alias';
+  await symlink(path.join(a.root, 'papers'), path.join(a.root, alias), 'junction');
+  seed(a.root, 'catalog', { records: [{ ...a.records[0], file: `${alias}/moved.pdf` }] });
+  await assert.rejects(a.library.primaryPdf('L001'), /符号链接/);
+});
+
 test('跨目录版本及来源记录在各自文件夹可见，同一篇在父目录只计一次', async t => {
   const { library, put, records, file } = await fixture(t);
   records[0]!.versions = [{ file }, {

@@ -34,6 +34,8 @@ export class PdfTranslationQueue {
   private readonly requests = new Map<string, string>();
   private readonly pending: TranslationQueueEntry[] = [];
   private readonly active = new Map<string, ActiveEntry>();
+  private preparing?: string;
+  private wakePrepared?: () => void;
   private scheduled = false;
   private version = 0;
   get revision(): number { return this.version; }
@@ -41,9 +43,12 @@ export class PdfTranslationQueue {
   private admissions = Promise.resolve();
 
   constructor(
-    private readonly run: (entry: TranslationQueueEntry, signal: AbortSignal) => Promise<void>,
+    private readonly run: (
+      entry: TranslationQueueEntry, signal: AbortSignal, beginTranslation: () => Promise<void>,
+    ) => Promise<void>,
     private readonly emit: (event: PdfTranslationServiceEvent) => void,
     private readonly history?: TranslationHistory,
+    private readonly pipeline = false,
   ) {}
 
   private admit<T>(operation: () => Promise<T>): Promise<T> {
@@ -144,7 +149,8 @@ export class PdfTranslationQueue {
   }
 
   private signature(request: PdfTranslationBatchRequest): string {
-    return JSON.stringify([request.paperIds, request.model, request.regenerate === true]);
+    return JSON.stringify([request.paperIds, request.model, request.regenerate === true,
+      ...(request.retryBatchId ? [request.retryBatchId] : [])]);
   }
 
   replay(request: PdfTranslationBatchRequest): PdfTranslationBatch | null {
@@ -172,8 +178,21 @@ export class PdfTranslationQueue {
         regenerate: request.regenerate === true, createdAt: new Date().toISOString(),
       },
     };
+    const retryKeys = new Map<string, string | null>();
+    if (request.retryBatchId) {
+      const prior = this.batches.get(request.retryBatchId)?.batch;
+      if (prior?.model !== request.model || prior.regenerate !== !!request.regenerate) {
+        throw statusError('原翻译批次或配置已变化。', 409);
+      }
+      for (const id of prior.jobIds) {
+        const { job } = this.entries.get(id)!;
+        if (['failed', 'cancelled'].includes(job.status)) retryKeys.set(job.paperId, job.key);
+      }
+      if (request.paperIds.some(id => !retryKeys.has(id))) throw statusError('只能续译原批次中未完成的文献。', 409);
+    }
     const staged = request.paperIds.map((paperId) => this.create(
-      paperId, request.model, fingerprint, record.batch.regenerate, id, null, !!this.unfinished(paperId),
+      paperId, request.model, fingerprint, record.batch.regenerate, id, retryKeys.get(paperId) ?? null,
+      !!this.unfinished(paperId),
     ));
     record.batch.jobIds = staged.map(({ job }) => job.id);
     await this.history?.admit(staged.map(({ job }) => job), record);
@@ -235,6 +254,32 @@ export class PdfTranslationQueue {
     this.schedule();
   }
 
+  private forgetJobs(ids: string[]): void {
+    const affected = new Set<string>();
+    for (const id of ids) {
+      const { paperId } = this.entries.get(id)!.job;
+      this.entries.delete(id);
+      if (this.lastByPaper.get(paperId) === id) {
+        affected.add(paperId);
+        this.lastByPaper.delete(paperId);
+      }
+    }
+    for (const { job } of this.entries.values()) {
+      if (affected.has(job.paperId) && job.reason !== '已在翻译队列中') this.lastByPaper.set(job.paperId, job.id);
+    }
+  }
+
+  deleteJob(id: string): Promise<void> {
+    return this.admit(async () => {
+      const job = this.entries.get(id)?.job;
+      if (!job || job.batchId) throw statusError('单篇翻译记录不存在。', 404);
+      if (activeTranslationJob(job) || this.active.has(id)) throw statusError('请等待单篇翻译结束后再删除记录。', 409);
+      await this.history?.deleteRecord('deleteJob', id);
+      this.forgetJobs([id]);
+      this.emit({ type: 'pdfTranslationQueue', revision: ++this.version, deletedJobId: id });
+    });
+  }
+
   deleteBatch(id: string): Promise<void> {
     return this.admit(async () => {
       const record = this.batches.get(id);
@@ -244,21 +289,10 @@ export class PdfTranslationQueue {
           throw statusError('请等待翻译批次结束后再删除记录。', 409);
         }
       }
-      await this.history?.deleteBatch(id);
+      await this.history?.deleteRecord('deleteBatch', id);
       this.batches.delete(id);
       this.requests.delete(record.batch.requestId);
-      const affected = new Set<string>();
-      for (const jobId of record.batch.jobIds) {
-        const { paperId } = this.entries.get(jobId)!.job;
-        this.entries.delete(jobId);
-        if (this.lastByPaper.get(paperId) === jobId) {
-          affected.add(paperId);
-          this.lastByPaper.delete(paperId);
-        }
-      }
-      for (const { job } of this.entries.values()) {
-        if (affected.has(job.paperId) && job.reason !== '已在翻译队列中') this.lastByPaper.set(job.paperId, job.id);
-      }
+      this.forgetJobs(record.batch.jobIds);
       this.emit({ type: 'pdfTranslationQueue', revision: ++this.version, deletedBatchId: id });
     });
   }
@@ -278,12 +312,33 @@ export class PdfTranslationQueue {
     }
   }
 
+  private canLaunch(): boolean {
+    return this.pipeline ? !this.preparing : this.active.size < PDF_TRANSLATION_CONCURRENCY;
+  }
+
+  private async beginTranslation(entry: TranslationQueueEntry, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (!this.pipeline) return;
+    if (this.active.size > PDF_TRANSLATION_CONCURRENCY) {
+      this.update(entry, { stage: '解析就绪，等候翻译模型' });
+      await new Promise<void>((resolve) => {
+        signal.addEventListener('abort', resolveWait, { once: true });
+        function resolveWait() { resolve(); }
+        this.wakePrepared = () => { signal.removeEventListener('abort', resolveWait); resolve(); };
+      });
+      this.wakePrepared = undefined;
+    }
+    signal.throwIfAborted();
+    this.preparing = undefined;
+    this.schedule();
+  }
+
   private schedule(): void {
-    if (this.closed || this.active.size >= PDF_TRANSLATION_CONCURRENCY || this.scheduled) return;
+    if (this.closed || !this.canLaunch() || this.scheduled) return;
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
-      while (!this.closed && this.active.size < PDF_TRANSLATION_CONCURRENCY) {
+      while (!this.closed && this.canLaunch()) {
         const entry = this.pending.shift();
         if (!entry) break;
         if (entry.job.status === 'queued') this.launch(entry);
@@ -293,7 +348,9 @@ export class PdfTranslationQueue {
 
   private launch(entry: TranslationQueueEntry): void {
     const controller = new AbortController();
-    const done = Promise.resolve().then(() => this.run(entry, controller.signal))
+    if (this.pipeline) this.preparing = entry.job.id;
+    const done = Promise.resolve().then(() => this.run(entry, controller.signal,
+      () => this.beginTranslation(entry, controller.signal)))
       .catch((error: unknown) => {
         this.update(entry, {
           status: controller.signal.aborted ? 'cancelled' : 'failed',
@@ -302,6 +359,8 @@ export class PdfTranslationQueue {
         });
       }).finally(() => {
         this.active.delete(entry.job.id);
+        if (this.preparing === entry.job.id) this.preparing = undefined;
+        else this.wakePrepared?.();
         this.schedule();
       });
     this.active.set(entry.job.id, { entry, controller, done });

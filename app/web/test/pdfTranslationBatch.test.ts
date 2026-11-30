@@ -84,6 +84,7 @@ test('删除结束批次后重启保持清理结果，原有译文仍可打开',
   release.resolve();
   await until(f.snapshot, state => state.batches[0]?.counts.completed === 1);
   const key = (await f.paper('L001')).result!.key;
+  assert.equal((await f.post(`/api/translations/jobs/${batch.jobIds[0]}/delete`)).status, 404);
   const deleted = await f.post(route);
   assert.equal(deleted.status, 200);
   const snapshot = await deleted.json() as PdfTranslationSnapshot;
@@ -95,6 +96,26 @@ test('删除结束批次后重启保持清理结果，原有译文仍可打开',
   const paper = await f.paper('L001');
   assert.equal(paper.job, null);
   assert.equal(paper.result?.key, key);
+  const markdown = await fetch(`${f.base}/api/papers/L001/translation/markdown?key=${key}`);
+  assert.match((await markdown.json()).text, /合成中文译文/);
+});
+
+test('单篇翻译结束后可清理记录，保留译文并阻止重启回填', async t => {
+  const release = gate();
+  const f = await fixture(t, async ({ work }) => { await release.promise; return output(work); }, 1,
+    undefined, release.resolve);
+  const started = await f.post('/api/papers/L001/translation', { model: model.id });
+  const { job } = await started.json() as PdfTranslationStatus;
+  assert.ok(job);
+  const route = `/api/translations/jobs/${job.id}/delete`;
+  assert.equal((await f.post(route)).status, 409);
+  release.resolve();
+  await until(f.snapshot, state => state.jobs[0]?.status === 'completed');
+  const key = (await f.paper('L001')).result!.key;
+  assert.equal((await f.post(route)).status, 200);
+  assert.equal((await f.paper('L001')).job, null);
+  const history = new TranslationHistory(f.root, resolvePython());
+  assert.deepEqual((await history.load()).jobs, []);
   const markdown = await fetch(`${f.base}/api/papers/L001/translation/markdown?key=${key}`);
   assert.match((await markdown.json()).text, /合成中文译文/);
 });

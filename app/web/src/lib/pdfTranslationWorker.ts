@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { libraryDb } from './libraryDb.js';
 import { spawn } from 'node:child_process';
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -16,6 +18,7 @@ export interface MarkdownBlock {
 
 export interface TranslationModel {
   id: string;
+  maxOutputTokens?: number;
   fingerprint: string;
   complete(
     mode: 'paragraph' | 'batch',
@@ -40,11 +43,15 @@ export interface TranslationWorkerOptions {
   sourceHash: string;
   model: TranslationModel;
   signal: AbortSignal;
+  root: string;
+  paperId: string;
+  generation: string;
+  beginTranslation?: () => Promise<void>;
   progress(percent: number, stage: string): void;
 }
 
-const MAX_BATCH_CHARS = 2800;
-const MAX_BATCH_ITEMS = 6;
+const MAX_BATCH_CHARS = 4800;
+const MAX_BATCH_ITEMS = 8;
 const CONCURRENCY = 2;
 
 export function validTranslationOutput(value: unknown): value is TranslationOutput {
@@ -254,19 +261,18 @@ function parseBatchReply(expectedIds: number[], reply: string): Map<number, stri
   } catch {
     return null;
   }
-  if (!Array.isArray(parsed) || parsed.length !== expectedIds.length) return null;
-  const remaining = new Set(expectedIds);
+  if (!Array.isArray(parsed)) return null;
+  const seen = new Set<number>();
   const outputs = new Map<number, string>();
   for (const item of parsed) {
-    if (!item || typeof item !== 'object') return null;
-    const id = (item as { id?: unknown }).id;
-    const output = (item as { output?: unknown }).output;
-    if (typeof id !== 'number' || !remaining.delete(id) || typeof output !== 'string' || !output.trim()) {
-      return null;
-    }
-    outputs.set(id, output.trim());
+    if (!item || typeof item !== 'object') continue;
+    const { id, output } = item;
+    if (!expectedIds.includes(id)) continue;
+    if (seen.has(id)) outputs.delete(id);
+    else if (typeof output === 'string' && output.trim()) outputs.set(id, output.trim());
+    seen.add(id);
   }
-  return remaining.size === 0 ? outputs : null;
+  return outputs;
 }
 
 function buildDocumentContext(blocks: MarkdownBlock[]): string | undefined {
@@ -279,6 +285,17 @@ function buildDocumentContext(blocks: MarkdownBlock[]): string | undefined {
   return parts.length ? parts.join('\n') : undefined;
 }
 
+export interface ParagraphProgress {
+  saved: ReadonlyMap<number, string>;
+  commit(parts: Array<[number, string]>): Promise<void>;
+}
+
+function stopRetry(error: unknown, signal: AbortSignal): void {
+  signal.throwIfAborted();
+  const e = error as { status?: number; statusCode?: number; message?: string; cause?: { status?: number } };
+  if (e?.status === 429 || e?.statusCode === 429 || e?.cause?.status === 429 || /\b429\b|rate.limit/i.test(e?.message ?? '')) throw error;
+}
+
 async function translateSingle(
   text: string,
   model: TranslationModel,
@@ -287,18 +304,19 @@ async function translateSingle(
   onError?: (message: string) => void,
 ): Promise<string> {
   try {
-    const reply = await model.complete('paragraph', text, signal, false, context);
+    const reply = (await model.complete('paragraph', text, signal, false, context)).trim();
     signal.throwIfAborted();
-    return reply.trim() || text;
+    if (!reply || reply === text) throw new Error('模型未返回有效译段。');
+    return reply;
   } catch (error) {
-    if (signal.aborted) throw error;
+    stopRetry(error, signal);
     // 单段重试一次；仍失败时保留原文，不拖垮整篇翻译，同时记录具体错误供全篇失败时提示。
     try {
       const retry = await model.complete('paragraph', text, signal, true, context);
       signal.throwIfAborted();
       return retry.trim() || text;
     } catch (retryError) {
-      if (signal.aborted) throw retryError;
+      stopRetry(retryError, signal);
       if (retryError instanceof Error && retryError.message) onError?.(retryError.message);
       return text;
     }
@@ -310,6 +328,7 @@ export async function translateMarkdownBlocks(
   model: TranslationModel,
   signal: AbortSignal,
   onProgress?: (done: number, total: number) => void,
+  checkpoint?: ParagraphProgress,
 ): Promise<{ markdown: string; translatedCount: number }> {
   const targets: Array<{ index: number; text: string }> = [];
   blocks.forEach((block, index) => {
@@ -328,8 +347,19 @@ export async function translateMarkdownBlocks(
   const batches: Array<Array<{ id: number; index: number; text: string }>> = [];
   let current: Array<{ id: number; index: number; text: string }> = [];
   let chars = 0;
+  const charBudget = Math.min(MAX_BATCH_CHARS, Math.max(1, Math.floor((model.maxOutputTokens ?? 8192) * 0.85)));
+  const results = blocks.map((b) => b.text);
+  let completed = 0;
+  let translatedCount = 0;
   for (const target of targets) {
-    if (current.length && (current.length >= MAX_BATCH_ITEMS || chars + target.text.length > MAX_BATCH_CHARS)) {
+    const saved = checkpoint?.saved.get(target.index);
+    if (saved && saved !== target.text) {
+      results[target.index] = saved;
+      completed++;
+      translatedCount++;
+      continue;
+    }
+    if (current.length && (current.length >= MAX_BATCH_ITEMS || chars + target.text.length > charBudget)) {
       batches.push(current);
       current = [];
       chars = 0;
@@ -339,55 +369,52 @@ export async function translateMarkdownBlocks(
   }
   if (current.length) batches.push(current);
 
-  const results = blocks.map((b) => b.text);
-  let completed = 0;
-  let translatedCount = 0;
+  if (completed) onProgress?.(completed, targets.length);
   let cursor = 0;
   let lastError = '';
   const recordError = (message: string): void => { if (message) lastError = message; };
 
-  const runWorker = async (): Promise<void> => {
-    while (cursor < batches.length) {
-      signal.throwIfAborted();
-      const batch = batches[cursor++]!;
-      if (batch.length === 1) {
-        const item = batch[0]!;
-        const translated = await translateSingle(item.text, model, signal, docContext, recordError);
-        results[item.index] = translated;
-        if (translated !== item.text) translatedCount++;
-        completed += 1;
-        onProgress?.(completed, targets.length);
-        continue;
-      }
-      let mapped: Map<number, string> | null = null;
+  const processGroup = async (group: typeof current): Promise<void> => {
+    signal.throwIfAborted();
+    let outputs: Map<number, string> | null = null;
+    if (group.length === 1) {
+      const item = group[0]!;
+      const output = await translateSingle(item.text, model, signal, docContext, recordError);
+      outputs = new Map([[item.id, output]]);
+    } else {
       try {
-        const reply = await model.complete('batch', buildBatchPrompt(batch), signal, false, docContext);
-        signal.throwIfAborted();
-        mapped = parseBatchReply(batch.map((item) => item.id), reply);
+        const reply = await model.complete('batch', buildBatchPrompt(group), signal, false, docContext);
+        outputs = parseBatchReply(group.map(({ id }) => id), reply);
       } catch (error) {
-        if (signal.aborted) throw error;
-        if (error instanceof Error && error.message) recordError(error.message);
-      }
-      if (mapped) {
-        for (const item of batch) {
-          const translated = mapped.get(item.id) ?? item.text;
-          results[item.index] = translated;
-          if (translated !== item.text) translatedCount++;
-        }
-        completed += batch.length;
-        onProgress?.(completed, targets.length);
-      } else {
-        // 批量 JSON 未对齐时降级为逐段独立翻译，单段异常回退原文。
-        for (const item of batch) {
-          signal.throwIfAborted();
-          const translated = await translateSingle(item.text, model, signal, docContext, recordError);
-          results[item.index] = translated;
-          if (translated !== item.text) translatedCount++;
-          completed += 1;
-          onProgress?.(completed, targets.length);
-        }
+        stopRetry(error, signal);
+        if (error instanceof Error) recordError(error.message);
       }
     }
+    signal.throwIfAborted();
+    const missing: typeof group = [];
+    const accepted: Array<[number, string]> = [];
+    for (const item of group) {
+      const output = outputs?.get(item.id);
+      if ((!output || output === item.text) && group.length > 1) { missing.push(item); continue; }
+      if (output && output !== item.text) accepted.push([item.index, output]);
+    }
+    if (accepted.length) await checkpoint?.commit(accepted);
+    for (const [index, output] of accepted) results[index] = output;
+    translatedCount += accepted.length;
+    completed += group.length - missing.length;
+    onProgress?.(completed, targets.length);
+    if (missing.length === group.length) {
+      // 每次失败至少减半，两个子组复用同一个请求名额。
+      const mid = Math.ceil(missing.length / 2);
+      await processGroup(missing.slice(0, mid));
+      await processGroup(missing.slice(mid));
+    } else if (missing.length) await processGroup(missing);
+  };
+  let stopped = false;
+  const runWorker = async (): Promise<void> => {
+    try {
+      while (!stopped && cursor < batches.length) await processGroup(batches[cursor++]!);
+    } catch (error) { stopped = true; throw error; }
   };
 
   // 取消时先等所有已发起请求收尾，避免 Promise.all 提前拒绝后下一篇与残留请求重叠。
@@ -403,12 +430,12 @@ export async function translateMarkdownBlocks(
   return { markdown: results.join('\n\n') + '\n', translatedCount };
 }
 
-async function runMineruParser(options: TranslationWorkerOptions): Promise<{ markdownPath: string; images: number }> {
+async function runMineruParser(options: TranslationWorkerOptions): Promise<{ markdownPath: string; images: number; fingerprint: string }> {
   const { python, mineru, script, source, work, sourceHash, signal, progress } = options;
   signal.throwIfAborted();
   const child = spawn(
     python,
-    [script, 'parse', '--source', source, '--work', work, '--source-hash', sourceHash, '--mineru', mineru],
+    [script, '--root', options.root, 'parse', '--source', source, '--work', work, '--source-hash', sourceHash, '--mineru', mineru],
     {
       shell: false, windowsHide: true, detached: process.platform !== 'win32', cwd: work,
       env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' },
@@ -441,7 +468,7 @@ async function runMineruParser(options: TranslationWorkerOptions): Promise<{ mar
   const runSignal = AbortSignal.any([signal, timeout]);
   runSignal.addEventListener('abort', stop, { once: true });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  let parsed: { markdownPath: string; images: number } | undefined;
+  let parsed: { markdownPath: string; images: number; fingerprint: string } | undefined;
   let workerError: string | undefined;
   try {
     for await (const line of lines) {
@@ -454,7 +481,9 @@ async function runMineruParser(options: TranslationWorkerOptions): Promise<{ mar
       if (event.type === 'progress' && typeof event.percent === 'number' && typeof event.stage === 'string') {
         progress(Math.max(0, Math.min(30, event.percent)), event.stage);
       } else if (event.type === 'parsed' && typeof event.markdown === 'string' && typeof event.images === 'number') {
-        parsed = { markdownPath: event.markdown, images: event.images };
+        if (typeof event.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(event.fingerprint)) {
+          parsed = { markdownPath: event.markdown, images: event.images, fingerprint: event.fingerprint };
+        }
       } else if (event.type === 'error' && typeof event.error === 'string') {
         workerError = event.error;
       }
@@ -474,6 +503,26 @@ async function runMineruParser(options: TranslationWorkerOptions): Promise<{ mar
   }
 }
 
+const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+
+async function paragraphCheckpoint(
+  options: TranslationWorkerOptions, parser: string, markdown: string, blocks: MarkdownBlock[],
+): Promise<ParagraphProgress> {
+  const { root, generation, model, paperId, sourceHash } = options;
+  const scope = digest(JSON.stringify([paperId, sourceHash, generation, parser, digest(markdown), model.fingerprint,
+    PDF_TRANSLATION_REVISION, 'prompt-1/group-2']));
+  const hashes = blocks.map(b => digest(b.text));
+  const rows = await libraryDb<Array<[number, string, string]>>(root, 'translation.progress.read', { scope });
+  const saved = new Map<number, string>();
+  for (const [index, hash, text] of rows) {
+    if (hashes[index] === hash && typeof text === 'string' && text.trim()) saved.set(index, text);
+  }
+  return { saved, commit: async parts => {
+    await libraryDb(root, 'translation.progress.save', { scope, generation, paperId,
+      parts: parts.map(([index, text]) => [index, hashes[index], text]) });
+  } };
+}
+
 export async function runTranslationWorker(options: TranslationWorkerOptions): Promise<TranslationOutput> {
   const { work, model, signal, progress } = options;
   const parsed = await runMineruParser(options);
@@ -481,11 +530,14 @@ export async function runTranslationWorker(options: TranslationWorkerOptions): P
   progress(32, '切分章节、公式与表格');
   const rawMarkdown = await readFile(parsed.markdownPath, 'utf8');
   const blocks = splitMarkdownBlocks(rawMarkdown);
+  await options.beginTranslation?.();
+  signal.throwIfAborted();
   progress(35, '翻译学术正文与图表标题');
+  const checkpoint = await paragraphCheckpoint(options, parsed.fingerprint, rawMarkdown, blocks);
   const { markdown, translatedCount } = await translateMarkdownBlocks(blocks, model, signal, (done, total) => {
     const pct = total ? Math.round(35 + (done / total) * 60) : 95;
     progress(Math.min(95, pct), `翻译正文 (${done}/${total})`);
-  });
+  }, checkpoint);
   signal.throwIfAborted();
   progress(97, '组装中文精读文稿与插图');
   const resultDir = path.join(work, 'result');

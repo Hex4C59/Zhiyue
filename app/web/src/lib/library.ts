@@ -351,6 +351,15 @@ export class Library {
     return copy({ papers, categories: data.categories, stats });
   }
 
+  async primaryPdf(id: string): Promise<string> {
+    if (!/^L\d+$/.test(id)) throw statusError('文献编号无效。', 400);
+    const file = await libraryDb<unknown>(this.root, 'catalog.primary', { id });
+    if (typeof file !== 'string' || !file.startsWith('papers/') || path.extname(file).toLowerCase() !== '.pdf') {
+      throw statusError('没有可用的原文 PDF。', 404);
+    }
+    return this._resolve(file);
+  }
+
   async getPaper(id: string): Promise<LibraryPaper | null> {
     const [data, reading] = await Promise.all([this._data(), this._reading()]);
     const paper = data.paperById.get(id);

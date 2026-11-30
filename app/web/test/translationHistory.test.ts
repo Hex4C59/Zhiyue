@@ -51,6 +51,20 @@ test('旧成品逐版本恢复，中断按发布凭据判断，重启不重复�
   assert.equal((await stat(body)).mtimeMs, mtime);
 });
 
+test('同篇多个恢复记录只清理选中的版本，重启保留其他版本', async t => {
+  const { store, result } = await fixture(t);
+  await result('L859', 1);
+  await result('L859', 2);
+  const first = await store.load();
+  const [keep, remove] = first.jobs;
+  const queue = new PdfTranslationQueue(async () => assert.fail('意外启动翻译'), () => {}, store);
+  queue.restore(first);
+  await queue.deleteJob(remove!.id);
+  assert.equal(queue.forPaper('L859')?.id, keep!.id);
+  await queue.close();
+  assert.deepEqual((await store.load()).jobs, [keep]);
+});
+
 test('批次事务回滚，失败写入可重试，四种终态与请求编号跨重启保留', async t => {
   const { store, root } = await fixture(t);
   const request = { model, paperIds: ['L001', 'L002', 'L003', 'L004'], requestId: 'replay-history' };

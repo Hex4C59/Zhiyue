@@ -262,6 +262,11 @@ async function handleLibraryAndJobRoutes(
     json(res, submitted, submitted.replayed ? 200 : 202);
     return true;
   }
+  const jobDelete = /^\/api\/translations\/jobs\/([A-Za-z0-9_-]{1,128})\/delete$/.exec(route);
+  if (method === 'POST' && jobDelete) {
+    json(res, await translations.deleteJob(jobDelete[1]!));
+    return true;
+  }
   const batchDelete = /^\/api\/translations\/batches\/([A-Za-z0-9_-]{1,128})\/delete$/.exec(route);
   if (method === 'POST' && batchDelete) {
     json(res, await translations.deleteBatch(batchDelete[1]!));

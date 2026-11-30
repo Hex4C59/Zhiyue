@@ -77,6 +77,10 @@ def save_publication(root, payload):
 
 
 def execute(root, operation, payload):
+    if operation == 'catalog.primary':
+        with database.reader(root) as db:
+            row = db.execute('SELECT file FROM catalog_papers WHERE id=?', (payload['id'],)).fetchone()
+            return row[0] if row else None
     if operation == 'publication.save':
         return save_publication(root, payload)
     if operation == 'note.save':
@@ -103,6 +107,20 @@ def execute(root, operation, payload):
                      'scope_note': header.get('scope_note', '')} for key, text in
                     db.execute('SELECT id,details FROM download_batches ORDER BY id DESC') for header in [json.loads(text)]]
     with database.transaction(root) as db:
+        if operation.startswith('translation.progress.'):
+            db.execute('''CREATE TABLE IF NOT EXISTS translation_progress (
+                scope TEXT, position INTEGER, original TEXT NOT NULL, translated TEXT NOT NULL,
+                paperId TEXT NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(scope,position))''')
+            db.execute('CREATE INDEX IF NOT EXISTS translation_progress_round ON translation_progress(paperId,generation)')
+            if operation == 'translation.progress.read':
+                return [tuple(row) for row in db.execute(
+                    'SELECT position,original,translated FROM translation_progress WHERE scope=?', (payload['scope'],))]
+            if operation == 'translation.progress.save':
+                db.executemany('INSERT OR REPLACE INTO translation_progress VALUES (?,?,?,?,?,?)',
+                               ((payload['scope'], idx, original, text, payload['paperId'], payload['generation'])
+                                for idx, original, text in payload['parts']))
+                return
+            raise ValueError('未知翻译进度操作。')
         if operation == 'jobs.save':
             for job in payload['jobs']:
                 records.job_save(db, job)

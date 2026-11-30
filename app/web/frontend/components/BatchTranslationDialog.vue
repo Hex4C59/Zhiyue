@@ -35,15 +35,15 @@ const validModel = computed(() => !state.translationModel ||
 const canSubmit = computed(() => state.translationReady && state.translationSnapshot.engineAvailable &&
   !!w.translationModelOption.value && validModel.value && state.translationSelected.size > 0 &&
   !state.translationSubmitting);
-const deleteTarget = ref<PdfTranslationBatch | null>(null);
+const deleteTarget = ref<PdfTranslationBatch | PdfTranslationJob | null>(null);
 const deleting = ref(false);
 const historyTab = ref<HTMLButtonElement>();
 let deleteTrigger: HTMLButtonElement | undefined;
 let opener: HTMLElement | null = null;
 
-function requestDelete(batch: PdfTranslationBatch, trigger: HTMLButtonElement): void {
+function requestDelete(record: PdfTranslationBatch | PdfTranslationJob, trigger: HTMLButtonElement): void {
   deleteTrigger = trigger;
-  deleteTarget.value = batch;
+  deleteTarget.value = record;
 }
 async function closeDelete(): Promise<void> {
   deleteTarget.value = null;
@@ -55,7 +55,7 @@ async function confirmDelete(): Promise<void> {
   if (!deleteTarget.value || deleting.value) return;
   deleting.value = true;
   try {
-    await w.deleteTranslationBatch(deleteTarget.value);
+    await w.deleteTranslationRecord(deleteTarget.value);
   } finally {
     deleting.value = false;
     await closeDelete();
@@ -172,19 +172,26 @@ onBeforeUnmount(() => { if (opener?.isConnected) opener.focus(); });
         <h3>单篇翻译</h3>
         <VirtualList class="translation-job-list" aria-label="单篇翻译进度"
           :items="singles" :item-key="jobKey" :estimate="108">
-          <template #default="{ item: job }"><TranslationJobRow :job="job" /></template>
+          <template #default="{ item: job }"><TranslationJobRow :job="job" @request-delete="requestDelete" /></template>
         </VirtualList>
       </section>
       <div v-if="!batches.length && !singles.length && !state.translationLoading" class="empty">暂无翻译任务</div>
       <p class="translation-help">关闭此窗口后，队列仍会继续处理。</p>
     </div>
   </dialog>
-  <ConfirmDialog v-if="deleteTarget" title="删除这批翻译记录？" message="删除后仍可在阅读页打开已生成的译本。"
+  <ConfirmDialog v-if="deleteTarget" :title="'counts' in deleteTarget ? '删除这批翻译记录？' : '删除这条单篇翻译记录？'"
+    message="删除后仍可在阅读页打开已生成的译本。"
     confirm-label="删除记录" danger :busy="deleting" @cancel="closeDelete" @confirm="confirmDelete"
     @keydown.esc.stop.prevent="!deleting && closeDelete()">
     <span class="translation-delete-summary">
       <span>翻译模型</span><strong>{{ deleteTarget.model }}</strong>
-      <span>批次范围</span><strong>{{ deleteTarget.counts.total }} 篇文献</strong>
+      <template v-if="'counts' in deleteTarget">
+        <span>批次范围</span><strong>{{ deleteTarget.counts.total }} 篇文献</strong>
+      </template>
+      <template v-else>
+        <span>文献</span><strong>{{ deleteTarget.paperId }} {{ titleOf(w.paperById.value.get(deleteTarget.paperId) ?? {}) }}</strong>
+        <span>任务时间</span><strong>{{ new Date(deleteTarget.updatedAt).toLocaleString('zh-CN') }}</strong>
+      </template>
     </span>
   </ConfirmDialog>
 </template>

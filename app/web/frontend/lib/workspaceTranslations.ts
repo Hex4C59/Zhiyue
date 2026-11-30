@@ -236,6 +236,9 @@ export function createWorkspaceTranslationActions({
         }
       }
       recoverPending(event.batch);
+    } else if ('deletedJobId' in event) {
+      snapshot.jobs = snapshot.jobs.filter((job) => job.id !== event.deletedJobId);
+      rebuildJobIndex();
     } else if ('deletedBatchId' in event) {
       snapshot.batches = snapshot.batches.filter((batch) => batch.id !== event.deletedBatchId);
       snapshot.jobs = snapshot.jobs.filter((job) => job.batchId !== event.deletedBatchId);
@@ -294,7 +297,7 @@ export function createWorkspaceTranslationActions({
 
   async function submitRequest(request: PdfTranslationBatchRequest): Promise<void> {
     if (state.translationSubmitting) return;
-    const signature = JSON.stringify([request.paperIds, request.model, request.regenerate === true]);
+    const signature = JSON.stringify([request.paperIds, request.model, request.regenerate === true, request.retryBatchId]);
     if (pending?.signature === signature) request = pending.request;
     else pending = { signature, request };
     state.translationSubmitting = true;
@@ -344,21 +347,23 @@ export function createWorkspaceTranslationActions({
     } finally { state.translationCancelling.delete(id); }
   }
 
-  async function deleteTranslationBatch(batch: PdfTranslationBatch): Promise<void> {
-    if (batch.counts.queued || batch.counts.running || state.translationCancelling.has(batch.id)) return;
-    state.translationCancelling.add(batch.id);
+  async function deleteTranslationRecord(record: PdfTranslationBatch | PdfTranslationJob): Promise<void> {
+    const isBatch = 'counts' in record;
+    const busy = isBatch ? record.counts.queued || record.counts.running : record.batchId || activeTranslationJob(record);
+    if (busy || state.translationCancelling.has(record.id)) return;
+    state.translationCancelling.add(record.id);
     state.translationError = '';
     try {
       const snapshot = await api<PdfTranslationSnapshot>(
-        `/api/translations/batches/${encodeURIComponent(batch.id)}/delete`, json('POST', {}),
+        `/api/translations/${isBatch ? 'batches' : 'jobs'}/${encodeURIComponent(record.id)}/delete`, json('POST', {}),
       );
       applySnapshot(snapshot);
-      if (state.translationBatchId === batch.id) state.translationBatchId = '';
-      toast('已删除批次记录。');
+      if (isBatch && state.translationBatchId === record.id) state.translationBatchId = '';
+      toast(isBatch ? '已删除批次记录。' : '已删除单篇翻译记录。');
     } catch (error) {
       if (!isStopped()) state.translationError = (error as Error).message;
       await loadTranslations();
-    } finally { state.translationCancelling.delete(batch.id); }
+    } finally { state.translationCancelling.delete(record.id); }
   }
 
   async function retryTranslationBatch(batch: PdfTranslationBatch): Promise<void> {
@@ -372,7 +377,8 @@ export function createWorkspaceTranslationActions({
       state.translationError = '原批次模型已不可用，请重新选择模型后提交。';
       return;
     }
-    await submitRequest({ requestId: crypto.randomUUID(), paperIds, model: batch.model, regenerate: batch.regenerate });
+    await submitRequest({ requestId: crypto.randomUUID(), paperIds, model: batch.model,
+      regenerate: batch.regenerate, retryBatchId: batch.id });
   }
 
   return {
@@ -380,6 +386,6 @@ export function createWorkspaceTranslationActions({
     queuePositions, pollTranslations, loadTranslations, receiveTranslation, setTranslationModel,
     selectAllTranslations, toggleTranslation,
     openBatchTranslation, openTranslationTasks, submitTranslations, cancelTranslationBatch, retryTranslationBatch,
-    deleteTranslationBatch,
+    deleteTranslationRecord,
   };
 }
