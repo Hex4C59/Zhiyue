@@ -1,4 +1,6 @@
 import { discoverPapers } from './paperDiscovery.js';
+import { localSearchPage, presentHit } from './localSearch.js';
+import { libraryDb } from './libraryDb.js';
 import { statusError } from './errors.js';
 import type {
   Chat, ChatEvent, ChatNoteDraft, ChatServiceOptions, DynamicTool, JobRecord, LibraryPaper,
@@ -20,7 +22,38 @@ export const dynamicTools: DynamicTool[] = [
       submittedTo: { type: 'string', description: 'arXiv 首次提交截止日期 YYYY-MM-DD' },
       fromYear: { type: 'integer' }, toYear: { type: 'integer' } }, ['query']),
   },
-  { type: 'function', name: 'library_search', description: '按题名、作者、文献编号或DOI搜索本地文献库，返回真实归档信息。', inputSchema: object({ query: stringSchema }, ['query']) },
+  {
+    type: 'function', name: 'judge_search_candidates',
+    description: '记录本次联网检索中每篇候选的判定与依据。筛完须逐篇调用；返回 missing 时说明 identity 无效，需核对后重试。',
+    inputSchema: object({
+      searchId: stringSchema,
+      items: {
+        type: 'array', minItems: 1, maxItems: 50,
+        items: object({
+          identity: stringSchema, verdict: { type: 'string', enum: ['included', 'excluded', 'uncertain'] },
+          reason: stringSchema, evidence: stringSchema,
+        }, ['identity', 'verdict', 'reason']),
+      },
+    }, ['searchId', 'items']),
+  },
+  {
+    type: 'function', name: 'get_search_candidates',
+    description: '读取本次检索已存下的候选、判定与进度。收尾时用它报告已查页、待核实数量和入选清单。',
+    inputSchema: object({
+      searchId: stringSchema,
+      verdict: { type: 'string', enum: ['unjudged', 'included', 'excluded', 'uncertain'] },
+      limit: { type: 'integer', minimum: 1, maximum: 100 }, offset: { type: 'integer', minimum: 0, maximum: 5000 },
+    }, ['searchId']),
+  },
+  {
+    type: 'function', name: 'library_search',
+    description: '在本地库做多词匹配并按字段相关性排序，可翻页。返回 total、returned 和 nextOffset；判断库里是否已有必须先查。',
+    inputSchema: object({
+      query: stringSchema,
+      limit: { type: 'integer', minimum: 1, maximum: 50 },
+      offset: { type: 'integer', minimum: 0, maximum: 2000 },
+    }, ['query']),
+  },
   {
     type: 'function', name: 'read_library_doc',
     description: '读取库内 README、notes/、synthesis/、outputs/ 的 Markdown 或文本，支持 offset/limit 分段。不能读取论文 PDF；PDF 用 read_paper_pages。',
@@ -222,6 +255,13 @@ export async function executeToolCall(
   tool: string,
   args: Record<string, unknown>,
 ): Promise<ToolContentItem[]> {
+  const searchIdArg = (): string => {
+    const id = typeof args.searchId === 'string' ? args.searchId : '';
+    if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) {
+      throw new Error('请提供上次检索返回的 searchId。');
+    }
+    return id;
+  };
   const paperFor = async (value: unknown): Promise<LibraryPaper> => {
     const paper = await host.library.getPaper(String(value ?? ''));
     if (!paper) throw new Error('文献不存在。');
@@ -230,13 +270,45 @@ export async function executeToolCall(
   let result: unknown;
   if (tool === 'discover_papers') {
     result = await discoverPapers(host.root, chat.id, args);
+  } else if (tool === 'judge_search_candidates') {
+    const raw = args.items;
+    if (!Array.isArray(raw) || raw.length < 1 || raw.length > 50) throw new Error('每次须提交1至50条判定。');
+    const items = raw.map((entry) => {
+      const item = (entry ?? {}) as Record<string, unknown>;
+      const identity = typeof item.identity === 'string' ? item.identity.trim() : '';
+      const verdict = item.verdict;
+      const reason = typeof item.reason === 'string' ? item.reason.trim() : '';
+      const evidence = typeof item.evidence === 'string' ? item.evidence.trim() : '';
+      if (!identity || identity.length > 500) throw new Error('每条判定须带有效的候选 identity。');
+      if (verdict !== 'included' && verdict !== 'excluded' && verdict !== 'uncertain') {
+        throw new Error('判定只能是 included、excluded 或 uncertain。');
+      }
+      if (!reason || reason.length > 500) throw new Error('判定理由须为1至500个字符。');
+      if (evidence.length > 1000) throw new Error('判定依据不能超过1000个字符。');
+      return { identity, judgment: { verdict, reason, ...(evidence ? { evidence } : {}) } };
+    });
+    result = await libraryDb(host.root, 'discovery.judge', { scope: [chat.id, searchIdArg()], items });
+  } else if (tool === 'get_search_candidates') {
+    const verdict = args.verdict;
+    if (verdict !== undefined && !['unjudged', 'included', 'excluded', 'uncertain'].includes(String(verdict))) {
+      throw new Error('筛选条件只能是 unjudged、included、excluded 或 uncertain。');
+    }
+    const limit = args.limit ?? 40;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new Error('每页候选数须为1至100。');
+    }
+    const offset = args.offset ?? 0;
+    if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0 || offset > 5000) {
+      throw new Error('偏移量须为0至5000。');
+    }
+    result = await libraryDb(host.root, 'discovery.export', {
+      scope: [chat.id, searchIdArg()], verdict, limit, offset,
+    });
   } else if (tool === 'library_search') {
     const lib = await host.library.getLibrary();
-    const q = String(args.query || '').toLocaleLowerCase();
-    result = lib.papers
-      .filter((x) => JSON.stringify([x.literature_id, x.title, x.titleZh, x.authors, x.doi]).toLocaleLowerCase().includes(q))
-      .slice(0, 20)
-      .map(({ literature_id, title, year, doi, file, notes }) => ({ literature_id, title, year, doi, file, notes }));
+    const page = localSearchPage(lib.papers, args.query, args.limit, args.offset);
+    result = { query: page.query, total: page.total, returned: page.returned, offset: page.offset,
+      nextOffset: page.nextOffset, partial: page.partial, hits: page.hits.map(presentHit) };
   } else if (tool === 'read_library_doc') {
     result = await host.library.readDocument(args.path, args.offset, args.limit);
   } else if (tool === 'paper_outline') {

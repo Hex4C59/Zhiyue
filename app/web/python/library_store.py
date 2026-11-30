@@ -5,7 +5,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'downloader'))
-from discovery import filter_candidates, parse_arxiv
+import discovery as search_records
+import abstracts_store
 from categories import library_lock
 from common import atomic_text, load, normalize_doi, save
 from library import md_rows, pick, publication_time
@@ -78,8 +79,10 @@ def save_publication(root, payload):
 
 
 def execute(root, operation, payload):
+    if operation in ('abstracts.read', 'abstracts.save'):
+        return abstracts_store.operation(root, operation, payload)
     if operation == 'discovery.arxiv':
-        return parse_arxiv(payload['xml'])
+        return search_records.parse_arxiv(payload['xml'])
     if operation == 'catalog.primary':
         with database.reader(root) as db:
             row = db.execute('SELECT file FROM catalog_papers WHERE id=?', (payload['id'],)).fetchone()
@@ -101,7 +104,16 @@ def execute(root, operation, payload):
             if operation == 'uploads.read':
                 return records.uploads_read(db)
             if operation == 'catalog.read':
-                return records.catalog_read(db) or {'records': [], 'issues': [], 'record_count': 0, 'schema_version': 1}
+                catalog = records.catalog_read(db) or {'records': [], 'issues': [], 'record_count': 0,
+                                                        'schema_version': 1}
+                # 摘要存于独立表，重建书目不影响；这里一次读入并注入记录。
+                stored = abstracts_store.read_existing(db)
+                for record in catalog.get('records', []):
+                    doi = normalize_doi(record.get('doi'))
+                    entry = stored.get(doi) if doi else None
+                    record['abstract'] = entry['abstract'] if entry else ''
+                    record['abstractSource'] = entry['source'] if entry else ''
+                return catalog
             if operation == 'state.read':
                 return records.state_read(db)
             if operation == 'batches.read':
@@ -111,7 +123,17 @@ def execute(root, operation, payload):
                     db.execute('SELECT id,details FROM download_batches ORDER BY id DESC') for header in [json.loads(text)]]
     with database.transaction(root) as db:
         if operation == 'discovery.filter':
-            return filter_candidates(db, payload)
+            return search_records.filter_candidates(db, payload)
+        if operation == 'discovery.round':
+            return search_records.save_round(db, payload)
+        if operation == 'discovery.judge':
+            return search_records.judge(db, payload)
+        if operation == 'discovery.export':
+            return search_records.export_pool(db, payload)
+        if operation == 'discovery.next':
+            return search_records.next_page(db, payload)
+        if operation == 'discovery.progress':
+            return search_records.saved_progress(db, tuple(payload['scope']))
         if operation.startswith('translation.progress.'):
             db.execute('''CREATE TABLE IF NOT EXISTS translation_progress (
                 scope TEXT, position INTEGER, original TEXT NOT NULL, translated TEXT NOT NULL,

@@ -18,9 +18,9 @@ test('联网翻页排除主次版本、题名匹配和重复，保留摘要依�
   t.after(() => rm(root, { recursive: true, force: true }));
   seed(root, 'catalog', { records: [{ literature_id: 'L028', doi: '10.1234/main', title: 'Local', authors: ['Ma, Alex'],
     year: '2024', versions: [{ doi: '10.1234/preprint', title: 'Preprint' }] }] });
-  const first = await discoverPapers(root, 'chat', { query, source: 'openalex' }, alexReply(Array.from({ length: 12 }, (_, i) =>
-    work(i % 2 ? '10.1234/preprint' : '10.1234/main', 'Already owned')), 16));
-  assert.equal(first.inLibrary, 12);
+  const first = await discoverPapers(root, 'chat', { query, source: 'openalex' }, alexReply(Array.from({ length: 20 }, (_, i) =>
+    work(i % 2 ? '10.1234/preprint' : '10.1234/main', 'Already owned')), 36));
+  assert.equal(first.inLibrary, 20);
   assert.equal(first.nextPage, 2);
   assert.deepEqual(first.candidates, []);
   const args = { query, source: 'openalex', searchId: first.searchId, page: 2, fromYear: 2021, toYear: 2025 };
@@ -28,15 +28,19 @@ test('联网翻页排除主次版本、题名匹配和重复，保留摘要依�
     const u = new URL(String(url));
     assert.equal(u.searchParams.get('page'), '2');
     assert.match(u.searchParams.get('filter')!, /from_publication_date:2021-01-01/);
-    return Response.json({ meta: { count: 16 }, results: [work('', 'LOCAL!'), work('10.1234/new', 'New study'),
+    return Response.json({ meta: { count: 36 }, results: [work('', 'LOCAL!'), work('10.1234/new', 'New study'),
       work('10.1234/new', 'New study'), { ...work('', 'Local'), authorships: [] }] });
   };
   const next = await discoverPapers(root, 'chat', args, request);
   assert.equal(next.nextPage, null);
-  assert.deepEqual([next.inLibrary, next.repeated, next.uncertainIdentity], [1, 1, 1]);
+  assert.deepEqual([next.inLibrary, next.uncertainIdentity], [0, 2]);
+  assert.equal(next.repeated, 1);
   assert.deepEqual(next.candidates.map(c => [c.title, c.abstract, c.url]),
     [['New study', 'Emotion recognition', 'https://doi.org/10.1234/new']]);
-  assert.deepEqual(await discoverPapers(root, 'chat', args, request), next);
+  const repeated = await discoverPapers(root, 'chat', args, request);
+  assert.deepEqual([repeated.inLibrary, repeated.uncertainIdentity, repeated.candidates.length],
+    [next.inLibrary, next.uncertainIdentity, 0]);
+  assert.equal(repeated.repeated, next.repeated + next.candidates.length);
   const cross: typeof fetch = async () => Response.json({ message: { 'total-results': 2, items: [
     { DOI: '10.1234/NEW', title: ['A different spelling'] },
     { DOI: '10.1234/another', title: ['Another study'], published: { 'date-parts': [[2024]] } },

@@ -72,6 +72,6 @@ export async function arxivPage(root: string, args: Record<string, unknown>, que
   const result = await libraryDb<{ candidates: ArxivCandidate[]; total: number; scanned: number }>(root,
     'discovery.arxiv', { xml });
   return { ...result, candidates: result.candidates.filter(p => (!category || p.categories.includes(category)) &&
-    (!since || p.submitted >= since) && (!until || p.submitted <= until)),
+    (!since || p.submitted >= since) && (!until || p.submitted <= until)), more: result.scanned >= size,
     filters: { category, submittedFrom: since, submittedTo: until } };
 }

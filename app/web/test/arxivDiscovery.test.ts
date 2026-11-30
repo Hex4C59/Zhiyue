@@ -25,29 +25,32 @@ test('arXiv 按首次提交日期和学科翻页，跨版本与正式 DOI 排重
   const r = await discoverPapers(root, 'chat', args, async input => {
     const url = new URL(String(input));
     assert.equal(url.origin, 'https://export.arxiv.org');
+    assert.equal(url.searchParams.get('max_results'), '20');
     assert.equal(url.searchParams.get('search_query'),
       'all:"speech" AND all:"emotion" AND cat:cs.SD AND submittedDate:[202501010000 TO 202503312359]');
     return feed([entry('2401.12345v3'), entry('hep-th/9901001v2'), entry('2503.00001', '10.1234/formal'),
-      ...Array.from({length:9}, (_, i) => entry(`2503.00002v${i+1}`, '10.1234/accepted'))], 13);
+      ...Array.from({ length: 19 }, (_, i) => entry(`2503.00002v${i + 1}`, '10.1234/accepted'))], 21);
   });
-  assert.deepEqual([r.scanned, r.inLibrary, r.repeated, r.nextPage], [12, 3, 8, 2]);
+  assert.deepEqual([r.scanned, r.inLibrary, r.repeated, r.nextPage], [22, 3, 18, 2]);
   assert.equal(r.candidates.length, 1);
-  assert.deepEqual(r.candidates[0], { title:'Study 2503.00002v1', abstract:'Speech & audio.', arxivId:'2503.00002',
-    version:'v1', doi:'10.1234/accepted', submitted:'2025-03-09', year:2025, url:'https://arxiv.org/abs/2503.00002v1',
-    authors:['Bo Ma'], venue:'arXiv', type:'preprint', categories:['cs.SD'] });
-  const next = await discoverPapers(root, 'chat', { ...args, page:2, searchId:r.searchId }, async input => {
-    assert.equal(new URL(String(input)).searchParams.get('start'), '12');
-    return feed([entry('2503.00002v11')], 13);
+  assert.deepEqual(r.candidates[0], { title: 'Study 2503.00002v1', abstract: 'Speech & audio.', arxivId: '2503.00002',
+    version: 'v1', doi: '10.1234/accepted', submitted: '2025-03-09', year: 2025,
+    url: 'https://arxiv.org/abs/2503.00002v1', authors: ['Bo Ma'], venue: 'arXiv', type: 'preprint',
+    categories: ['cs.SD'], identity: 'doi:10.1234/accepted' });
+  const next = await discoverPapers(root, 'chat', { ...args, page: 2, searchId: r.searchId }, async input => {
+    assert.equal(new URL(String(input)).searchParams.get('start'), '20');
+    return feed([entry('2503.00002v21')], 21);
   });
   assert.equal(next.repeated, 1);
   assert.equal(next.nextPage, null);
-  const cross = await discoverPapers(root, 'chat', { source:'crossref', query:'speech', searchId:r.searchId },
-    async () => Response.json({ message:{ items:[{DOI:'10.1234/accepted', title:['Journal version']}] } }));
+  const cross = await discoverPapers(root, 'chat', { source: 'crossref', query: 'speech', searchId: r.searchId },
+    async () => Response.json({ message: { items: [{ DOI: '10.1234/accepted', title: ['Journal version'] }] } }));
   assert.equal(cross.repeated, 1);
+  assert.ok(r.progress.saved >= 1 && r.progress.terms.length === 1);
 });
 
 test('arXiv 检索报告日期和服务故障', async () => {
-  const args = { source:'arxiv', query:'emotion' };
-  await assert.rejects(discoverPapers('', 'chat', { ...args, submittedFrom:'2025-02-31' }), /提交日期/);
-  await assert.rejects(discoverPapers('', 'chat', args, async () => new Response('', {status:429})), /429/);
+  const args = { source: 'arxiv', query: 'emotion' };
+  await assert.rejects(discoverPapers('', 'chat', { ...args, submittedFrom: '2025-02-31' }), /提交日期/);
+  await assert.rejects(discoverPapers('', 'chat', args, async () => new Response('', { status: 429 })), /429/);
 });
