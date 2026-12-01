@@ -59,7 +59,10 @@ def local_reuse(root,e,catalog,require_published=False):
  if r.get('sha256') and digest!=r['sha256'].casefold():e.update(status='needs_review',failure_reason='已有归档文件SHA256变化，请核对后再复用。');return False
  for k in ['literature_id','file','source_record','sha256','pages','version','format','document_type']:e[k]=r.get(k)
  if not e.get('title'):e['title']=r['title']
- e['status']='archived';e['events'].append({'at':now(),'event':'local_archive_reused','literature_id':r['literature_id']});return True
+ e.update(status='archived',failure_reason=None)
+ e.pop('next_retry_at',None)
+ e['events'].append({'at':now(),'event':'local_archive_reused','literature_id':r['literature_id']})
+ return True
 
 def ingest(root,d,state,e,path,source_url='',version='待核实',copy=True):
  original=Path(path).resolve()
@@ -111,7 +114,10 @@ def download(root,batch,item=None,channel='auto',retry=False,limit=None,dry_run=
   if local_reuse(root,e,catalog,require_published):batches.write(root,d,state);continue
   if e['status']=='needs_review' and not retry:batches.write(root,d,state);continue
   work=meta(root)/'tmp'/batch/e['item_id'];transport=Transport(root,work/'responses',cfg)
-  metadata,candidates,attempts=public.discover(e,transport,cfg);e['attempts'].extend(attempts);e['candidates']=candidates;batches.write(root,d,state)
+  metadata,raw,attempts=public.discover(e,transport,cfg)
+  e['attempts'].extend(attempts)
+  candidates=public.normalize_candidates(raw,e['attempts'])
+  e['candidates']=candidates;batches.write(root,d,state)
   if attempts and attempts[-1]['http_status']==429:e.update(status='retry_later',next_retry_at=retry_time(attempts[-1]),failure_reason='元数据服务限流，已保存断点。');batches.write(root,d,state);break
   if e.get('metadata_choices') and not metadata:e['status']='needs_metadata';batches.write(root,d,state);continue
   if local_reuse(root,e,catalog,require_published):batches.write(root,d,state);continue
@@ -140,8 +146,9 @@ def download(root,batch,item=None,channel='auto',retry=False,limit=None,dry_run=
    else:
     text=path.read_text('utf-8',errors='replace')[:200_000]
     if re.search(r'captcha|verify you are human|are you a robot|content unavailable',text,re.I):blocked=True;last['note']='页面要求交互验证或未提供可用内容，留待可见浏览器处理。'
-    for link in public.links_from_html(path,url):
-     if safe_url(link) and link not in visited:queue.append({'url':link,'version':c.get('version','待核实'),'via':'实际页面中的PDF链接'})
+    children=[{'url':link,'version':c.get('version','待核实'),'via':'实际页面中的PDF链接'}
+              for link in public.links_from_html(path,last.get('url') or url)]
+    queue.extend(child for child in public.normalize_candidates(children,e['attempts']) if candidate_allowed(child,channel))
   if not got:e.update(status='needs_access' if blocked else ('retry_later' if transient else 'failed'),failure_reason='当前渠道尚未取得可核验PDF；请查看实际响应和浏览器待办，或补充公开来源/手动文件。')
   batches.write(root,d,state)
  if not dry_run:browser_queue(root,d,state)

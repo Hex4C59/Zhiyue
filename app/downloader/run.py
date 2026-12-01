@@ -53,7 +53,9 @@ def parser():
  return p
 
 def doctor(root,network=False):
- cfg=configuration(root);creds=cfg['credentials'];info={'python':sys.version.split()[0],'python_executable':sys.executable,'curl':shutil.which('curl.exe') or shutil.which('curl'),'pdftoppm':poppler(),'pypdf':None,'instsci_launcher_exists':(ROOT.parent/'tools/启动InstSci.ps1').is_file(),'credential_values_saved':False,'environment_configured':{name:bool(os.environ.get(env)) for name,env in creds.items()}}
+ from providers.ieee import launcher_path
+ launcher=launcher_path()
+ cfg=configuration(root);creds=cfg['credentials'];info={'python':sys.version.split()[0],'python_executable':sys.executable,'curl':shutil.which('curl.exe') or shutil.which('curl'),'pdftoppm':poppler(),'pypdf':None,'instsci_launcher_exists':launcher is not None,'instsci_launcher':str(launcher) if launcher else None,'credential_values_saved':False,'environment_configured':{name:bool(os.environ.get(env)) for name,env in creds.items()}}
  try:
   import importlib.metadata
   info['pypdf']=importlib.metadata.version('pypdf')

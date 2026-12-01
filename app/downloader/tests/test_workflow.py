@@ -53,6 +53,38 @@ class WorkflowTests(unittest.TestCase):
    workflow.prepare_publications(self.root,d,state)
   self.assertEqual(e['publication']['venue'],'Test Conference');self.assertNotIn('publication_note',e)
 
+ def test_ieee_旧链接与实际页面的候选使用同一入口(self):
+  from providers.public import candidate_url
+  url='https://ieeexplore.ieee.org/document/8273615'
+  self.assertEqual(candidate_url('http://IEEEXPLORE.IEEE.ORG:80/document/8273615'),url)
+  for raw in ('http://other.example/paper','http://ieeexplore.ieee.org:81/pdf','http://[bad'):
+   with self.assertRaises(ValueError):candidate_url(raw)
+  d,state=self.batch();e=state['entries'][0]
+  raw=[{'url':'http://public.example/a'},{'url':url.replace('https:', 'http:')},{'url':url}]
+  page=self.root/'page.html';page.write_text('<a href="http://example.org/no.pdf">PDF</a>'
+                                           '<a href="https://example.org/yes.pdf">PDF</a>','utf-8')
+  pdf=fixture_pdf(self.root/'download.pdf')
+  with patch('workflow.public.discover',return_value=(None,raw,[])),patch.object(Transport,'request',
+       side_effect=[(page,[{'http_status':200,'returncode':0}]),(pdf,[{'http_status':200,'returncode':0}])]) as fetch:
+   actual=workflow.download(self.root,'sample')['entries'][0]
+  self.assertEqual([call.args[0] for call in fetch.call_args_list],[url,'https://example.org/yes.pdf'])
+  self.assertEqual(actual['status'],'verified')
+  self.assertEqual(sum('candidate_rejected' in a for a in actual['attempts']),2)
+
+ def test_启动器与提交回执(self):
+  from providers import ieee
+  from run import doctor
+  d,state=self.batch();e=state['entries'][0];e['doi']='10.1109/acii.2017.8273615'
+  launcher=self.root/'启动.ps1';launcher.touch()
+  with patch.dict(os.environ,{'LITERATURE_INSTSCI':'relative.ps1'}):
+   self.assertFalse(doctor(self.root)['instsci_launcher_exists'])
+  with patch.dict(os.environ,{'LITERATURE_INSTSCI':str(launcher)}),patch('providers.ieee.subprocess.run') as submit:
+   submit.return_value=subprocess.CompletedProcess([],0,'Job submitted: test-123\n','')
+   self.assertEqual(doctor(self.root)['instsci_launcher'],str(launcher))
+   result=ieee.prepare(self.root,d,state,[e],submit=True)
+   self.assertEqual(result['brokerId'],'test-123');self.assertIn(str(launcher),submit.call_args.args[0])
+   self.assertEqual(load(d/'ieee/test-123.json')['queueHash'],sha256(d/'ieee/待下载.csv'))
+
  def test_ambiguous_titles_do_not_supply_a_doi(self):
   from publication import lookup_entry
   response={'message':{'items':[{'DOI':'10.5555/a','title':[TITLE]},{'DOI':'10.5555/b','title':[TITLE]}]}}
@@ -176,6 +208,15 @@ class TransportTests(unittest.TestCase):
    Path(command[command.index('--output')+1]).write_text('rate limit');Path(command[command.index('--dump-header')+1]).write_text('HTTP/1.1 429 Too Many Requests\nRetry-After: 30\n');return subprocess.CompletedProcess(command,0,'429','')
   with patch('transport.subprocess.run',side_effect=fake) as m:p,a=self.t.request('https://public.example/paper')
   self.assertEqual(m.call_count,1);self.assertEqual(a[0]['retry_after'],'30')
+ def test_重定向继续核对凭据和协议(self):
+  for location in ('http://remote.example/x','https://user:pass@remote.example/x','file://localhost/x'):
+   def redirect(command,**kw):
+    Path(command[command.index('--dump-header')+1]).write_text('HTTP/1.1 302\nLocation: '+location+'\n')
+    return subprocess.CompletedProcess(command,0,'302','')
+   with patch('transport.subprocess.run',side_effect=redirect) as call:
+    _,records=self.t.request('https://public.example/paper')
+    self.assertEqual(call.call_count,1);self.assertIn('redirect_rejected',records[-1])
+
  def test_remote_plain_http_is_rejected(self):
   with self.assertRaises(ValueError):self.t.request('http://public.example/paper')
 

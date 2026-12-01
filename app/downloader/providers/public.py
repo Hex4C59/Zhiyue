@@ -4,7 +4,29 @@ import os,re,urllib.parse
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from publication import publication_from_work
-from common import norm,normalize_doi,safe_url
+from common import norm,normalize_doi,safe_url,now
+from transport import request_url
+
+
+def candidate_url(raw):
+ if not isinstance(raw,str):raise ValueError('缺少候选地址')
+ # 只升级已知的 IEEE 登记域名，无账号、默认 HTTP 端口。其他出站地址按原协议校验。
+ match=re.match(r'^http://ieeexplore\.ieee\.org(?::80)?(?=[/?#]|$)',raw,re.I)
+ if match:raw='https://ieeexplore.ieee.org'+raw[match.end():]
+ request_url(raw)
+ return safe_url(raw)
+
+
+def normalize_candidates(candidates,attempts):
+ unique={}
+ for candidate in candidates:
+  raw=candidate.get('url') if isinstance(candidate,dict) else None
+  try:url=candidate_url(raw)
+  except ValueError as exc:
+   attempts.append({'at':now(),'url':safe_url(raw),'candidate_rejected':str(exc)})
+   continue
+  unique.setdefault(url,{**candidate,'url':url})
+ return list(unique.values())
 
 class PDFLinks(HTMLParser):
  def __init__(self):super().__init__();self.links=[];self.pending=None
@@ -49,7 +71,8 @@ def discover(entry,transport,config):
  if metadata and metadata['doi']!=doi:metadata=None
  if metadata:
   if entry.get('title') and SequenceMatcher(None,norm(entry['title']),norm(metadata['title'])).ratio()<.65:
-   entry['metadata_choices']=[metadata];entry['failure_reason']='输入题名与该DOI的出版登记题名差异较大，请人工核对。';return None,candidates,attempts
+   entry['metadata_choices']=[metadata];entry['failure_reason']='输入题名与该DOI的出版登记题名差异较大，请人工核对。'
+   return None,candidates,attempts
   entry['metadata']=metadata
   for k in ('title','doi','authors','year','venue'):
    if metadata.get(k):entry[k]=metadata[k]
@@ -71,14 +94,16 @@ def discover(entry,transport,config):
    locations=([data['best_oa_location']] if data.get('best_oa_location') else [])+data.get('oa_locations',[])
    for loc in locations:
     if loc and (url:=loc.get('url_for_pdf') or loc.get('url_for_landing_page')):candidates.append({'url':url,'version':loc.get('version') or '待核实','via':'Unpaywall公开位置','license':loc.get('license')})
- unique=[];seen=set()
- for c in candidates:
-  u=safe_url(c.get('url',''))
-  if u and u not in seen:c={**c,'url':u};unique.append(c);seen.add(u)
- return metadata,unique,attempts
+ return metadata,candidates,attempts
 
 def links_from_html(path,url):
  parser=PDFLinks()
  try:parser.feed(path.read_text('utf-8',errors='replace')[:2_000_000])
  except Exception:return []
- return list(dict.fromkeys(urllib.parse.urljoin(url,u) for u in parser.links))[:8]
+ urls=[]
+ for link in parser.links:
+  try:joined=urllib.parse.urljoin(url,link)
+  except ValueError:joined=link
+  if joined not in urls:urls.append(joined)
+  if len(urls)==8:break
+ return urls

@@ -92,7 +92,9 @@ $env:ELSEVIER_API_KEY = [System.Net.NetworkCredential]::new('', $downloadKey).Pa
 .\scripts\download.ps1 doctor
 ```
 
-此设置只对当前终端及其子进程生效。`doctor`只报告是否配置，不显示值。不要把真实值填进`config.json`或清单。需要订阅访问的IEEE会话仍由现有InstSci维护，参见[本机说明](../../tools/docs/InstSci_本机使用说明.md)。
+安装版可将用户环境变量 `LITERATURE_INSTSCI` 设置为本机 InstSci 启动脚本的绝对 `.ps1` 路径。`doctor` 和 `ieee --submit` 使用同一入口。队列提交成功后，批次的 `ieee/` 目录保存带受理编号和队列 SHA-256 的 JSON 回执。下载完成后运行 `collect` 核对文件身份，再用 `archive` 归档已核验条目。
+
+上例的 Key 只对当前终端及其子进程生效。`doctor` 报告凭据是否配置。不要把真实值填进 `config.json` 或清单。需要订阅访问的IEEE会话仍由现有InstSci维护，参见[本机说明](../../tools/docs/InstSci_本机使用说明.md)。
 
 ## 维护代码
 

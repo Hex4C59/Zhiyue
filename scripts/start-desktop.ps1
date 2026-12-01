@@ -60,5 +60,10 @@ if (-not $env:PDFTOPPM) {
 
 }
 
+if (-not $env:LITERATURE_INSTSCI) {
+    $launcher = Join-Path $projectRoot 'tools\启动InstSci.ps1'
+    if (Test-Path -LiteralPath $launcher -PathType Leaf) { $env:LITERATURE_INSTSCI = $launcher }
+}
+
 Start-Process -FilePath $desktopExecutable
 

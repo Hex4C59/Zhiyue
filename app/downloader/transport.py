@@ -4,13 +4,22 @@ import email.utils,json,os,shutil,subprocess,time,urllib.parse,uuid
 from pathlib import Path
 from common import *
 
+def request_url(url):
+ if not isinstance(url,str) or not url or any(ch.isspace() or ord(ch)<32 or ch=='\\' for ch in url):
+  raise ValueError('请求地址为空或含非法字符')
+ parsed=urllib.parse.urlsplit(url)
+ if not parsed.hostname or parsed.scheme not in ('https','http') or parsed.username is not None or parsed.password is not None:
+  raise ValueError('只接受无内嵌账号密码的HTTP(S)地址')
+ if parsed.port == 0:raise ValueError('请求端口无效')
+ if parsed.scheme=='http' and parsed.hostname not in ('localhost','127.0.0.1','::1'):
+  raise ValueError('远程请求须使用HTTPS')
+ return parsed
+
 class Transport:
  def __init__(self,root,work,config=None):
   self.root=Path(root);self.work=Path(work);self.work.mkdir(parents=True,exist_ok=True);self.config=config or configuration(root);self.secrets=[];self._last=0
  def request(self,url,accept='application/json',credential=False):
-  parsed=urllib.parse.urlsplit(url)
-  if parsed.scheme not in ('https','http') or parsed.username or parsed.password or any(ord(c)<32 for c in url):raise ValueError('只接受无内嵌账号密码的HTTP(S)地址')
-  if parsed.scheme!='https' and parsed.hostname not in ('localhost','127.0.0.1','::1'):raise ValueError('远程请求须使用HTTPS')
+  request_url(url)
   attempts=[];current=url;net=self.config['network'];hops=0
   while hops<6:
    host=urllib.parse.urlsplit(current).hostname or '';retry=0
@@ -58,8 +67,10 @@ class Transport:
     if (code in (5,6,7,18,28,35,52,55,56) or status in (502,503,504)) and retry<int(net['transient_retries']):retry+=1;time.sleep(min(2**retry,8));continue
     break
    if code==0 and status in (301,302,303,307,308) and selected.get('location'):
-    redirected=urllib.parse.urljoin(current,selected['location']);p=urllib.parse.urlsplit(redirected)
-    if p.scheme!='https' and p.hostname not in ('localhost','127.0.0.1','::1'):rec['redirect_rejected']='拒绝降级到明文HTTP';return target,attempts
+    try:
+     redirected=urllib.parse.urljoin(current,selected['location']);request_url(redirected)
+    except ValueError:
+     rec['redirect_rejected']='拒绝不安全的重定向或降级到明文HTTP';return target,attempts
     current=redirected;hops+=1;continue
    return target,attempts
   attempts[-1]['redirect_rejected']='重定向超过5次';return target,attempts
