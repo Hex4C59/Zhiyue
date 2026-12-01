@@ -19,7 +19,7 @@ VALUES = ','.join('?' for _ in FIELDS)
 MUTABLE = ','.join(f'{k}=excluded.{k}' for k in ('key', 'status', 'percent', 'stage', 'updatedAt', 'reason', 'error'))
 
 
-def save(db, payload):
+def save(db, payload, *, release_progress=True):
     for record in payload.get('batches', []):
         batch = record['batch']
         db.execute('INSERT INTO translation_batches VALUES (?,?,?,?,?,?,?)',
@@ -37,7 +37,8 @@ def save(db, payload):
     db.executemany(command, (tuple(job.get(k) for k in FIELDS) for job in jobs))
     # 发布和终态写入分离；只在完成状态提交时回收该轮次的译段。
     finished = [(job['paperId'], job['key']) for job in jobs if job['status'] == 'completed' and job.get('key')]
-    if finished and db.execute("SELECT 1 FROM sqlite_master WHERE name='translation_progress'").fetchone():
+    if release_progress and finished and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='translation_progress'").fetchone():
         db.executemany('DELETE FROM translation_progress WHERE paperId=? AND generation=?', finished)
 
 
@@ -62,6 +63,25 @@ def ordinary(path, directory=False):
     return path
 
 
+def read_product(version):
+    if not re.fullmatch(r'[0-9a-f]{64}', version.name):
+        raise ValueError('译本编号无效')
+    ordinary(version, True)
+    manifest = ordinary(version / 'result.json')
+    if manifest.stat().st_size > 16384 or ordinary(version / 'zh.md').stat().st_size == 0:
+        raise ValueError('译本说明或正文大小异常')
+    result = json.loads(manifest.read_text(encoding='utf-8'))
+    if (not isinstance(result, dict) or result.get('key') != version.name or
+            not re.fullmatch(r'[0-9a-f]{64}', str(result.get('sourceHash'))) or
+            not isinstance(result.get('model'), str) or not result['model'].strip() or
+            any(type(result.get(k)) is not int or result[k] < 0 for k in ('sections', 'images'))):
+        raise ValueError('译本说明无效')
+    finished = datetime.fromisoformat(result['completedAt'].replace('Z', '+00:00'))
+    if not finished.tzinfo:
+        raise ValueError('完成时间缺少时区')
+    return result
+
+
 def products(root, diagnostics):
     base = root / '.zhiyue' / 'data' / 'translations'
     if not os.path.lexists(base):
@@ -77,22 +97,7 @@ def products(root, diagnostics):
             continue
         for version in versions:
             try:
-                if not re.fullmatch(r'[0-9a-f]{64}', version.name):
-                    raise ValueError('译本编号无效')
-                ordinary(version, True)
-                manifest = ordinary(version / 'result.json')
-                if manifest.stat().st_size > 16384 or ordinary(version / 'zh.md').stat().st_size == 0:
-                    raise ValueError('译本说明或正文大小异常')
-                result = json.loads(manifest.read_text(encoding='utf-8'))
-                if (not isinstance(result, dict) or result.get('key') != version.name or
-                        not re.fullmatch(r'[0-9a-f]{64}', str(result.get('sourceHash'))) or
-                        not isinstance(result.get('model'), str) or not result['model'].strip() or
-                        any(type(result.get(k)) is not int or result[k] < 0 for k in ('sections', 'images'))):
-                    raise ValueError('译本说明无效')
-                finished = datetime.fromisoformat(result['completedAt'].replace('Z', '+00:00'))
-                if not finished.tzinfo:
-                    raise ValueError('完成时间缺少时区')
-                yield paper.name, result
+                yield paper.name, read_product(version)
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 diagnostics.append((f'{paper.name}/{version.name}', str(exc)))
 
@@ -124,6 +129,36 @@ def delete_batch(db, batch_id):
     db.execute('DELETE FROM translation_batches WHERE id=?', (batch_id,))
 
 
+def recovered_job(paper, result):
+    key = result['key']
+    job_id = 'result-' + hashlib.sha256(f'{paper}/{key}'.encode()).hexdigest()
+    return dict(id=job_id, paperId=paper, key=key, model=result['model'], status='completed', percent=100,
+                stage='从已有译本恢复', createdAt=result['completedAt'], updatedAt=result['completedAt'])
+
+
+def ensure_omitted(db):
+    db.execute('''CREATE TABLE IF NOT EXISTS translation_omitted_results
+               (paperId TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(paperId,key))''')
+
+
+def backfill_version(db, root, paper, key):
+    """调用方持有库写锁和事务。只回填指定成品及其扫描诊断，运行中的同键任务仍拥有其译段。"""
+    if not re.fullmatch(r'L[0-9]{1,31}', paper) or not re.fullmatch(r'[0-9a-f]{64}', key):
+        raise ValueError('翻译历史版本路径无效')
+    result = read_product(root / '.zhiyue/data/translations' / paper / key)
+    ensure_omitted(db)
+    pair = paper, key
+    if db.execute('SELECT 1 FROM translation_omitted_results WHERE paperId=? AND key=?', pair).fetchone():
+        history = 'omitted'
+    elif db.execute("SELECT 1 FROM translation_jobs WHERE paperId=? AND key=? AND status='completed'", pair).fetchone():
+        history = 'existing'
+    else:
+        save(db, {'jobs': [recovered_job(paper, result)]}, release_progress=False)
+        history = 'added'
+    removed = db.execute('DELETE FROM translation_diagnostics WHERE path=?', (f'{paper}/{key}',)).rowcount
+    return {'history': history, 'diagnosticsRemoved': removed}
+
+
 def recover(db, root):
     diagnostics = []
     results = {(paper, r['key']): r for paper, r in products(root, diagnostics)}
@@ -148,10 +183,7 @@ def recover(db, root):
     for (paper, key), result in results.items():
         if (paper, key) in represented:
             continue
-        job_id = 'result-' + hashlib.sha256(f'{paper}/{key}'.encode()).hexdigest()
-        additions.append(dict(id=job_id, paperId=paper, key=key, model=result['model'], status='completed',
-                              percent=100, stage='从已有译本恢复', createdAt=result['completedAt'],
-                              updatedAt=result['completedAt']))
+        additions.append(recovered_job(paper, result))
     save(db, {'jobs': additions})
     db.execute('DELETE FROM translation_diagnostics')
     db.executemany('INSERT INTO translation_diagnostics VALUES (?,?)', diagnostics)
@@ -162,8 +194,7 @@ def execute(root, action, payload):
     root = root.resolve(strict=True)
     with library_db.transaction(root) as db:
         if action in ('load', 'deleteBatch', 'deleteJob'):
-            db.execute('''CREATE TABLE IF NOT EXISTS translation_omitted_results
-                       (paperId TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(paperId,key))''')
+            ensure_omitted(db)
         if action == 'deleteJob':
             delete_job(db, payload['id'])
             return {}
