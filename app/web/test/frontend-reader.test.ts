@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { click, fixture, flush, input, until, window } from './helpers/frontendFixture.js';
 import type { Json } from './helpers/frontendFixture.js';
 
-test('出版信息在论文标题下直接补充或复制，详情按需展开', async (t) => {
+test('出版信息在论文标题下直接补充、刷新或复制，详情按需展开', async (t) => {
   const doi = '10.1000/reader-publication';
   const publication = {
     doi, title: '测试论文', venue: 'Test Journal', authors: ['Test Author'], year: '2026',
@@ -28,11 +28,13 @@ test('出版信息在论文标题下直接补充或复制，详情按需展开',
       { literature_id: 'L001', title: '测试论文', doi, venue: '待核实', authors: ['Test Author'], year: 2026, notes: [] },
       { literature_id: 'L002', title: '缺少 DOI 的论文', notes: [] },
     ],
-    publicationApi: async ({ method }) => {
+    publicationApi: async ({ method, headers, body }) => {
       assert.equal(method, 'POST');
+      assert.equal(headers.get('content-type'), 'application/json');
+      assert.deepEqual(body, {});
       if (++retries === 1) throw new Error('Crossref 暂时不可用');
       await pending;
-      return publication;
+      return { ...publication, citedBy: retries - 2 };
     },
   });
   assert.equal(page.$('.paper-publication'), null);
@@ -70,6 +72,9 @@ test('出版信息在论文标题下直接补充或复制，详情按需展开',
   assert.equal(details.style.display, '');
   assert.match(details.textContent, /Crossref 查询日期\s*2026-11-28/);
   assert.match(details.textContent, /被引\s*0/);
+  assert.match(lookup.textContent, /刷新信息/);
+  click(lookup);
+  await until(() => /被引\s*1/.test(details.textContent));
   click(page.$('[data-paper="L002"]'));
   await flush();
   assert.equal(page.$('.publication-lookup'), null);

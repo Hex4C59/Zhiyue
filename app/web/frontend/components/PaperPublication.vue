@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import Icon from './Icon.vue';
 import type { Paper } from '../lib/types';
-import { authorText, titleOf } from '../lib/content';
+import { authorText, json, titleOf } from '../lib/content';
 import { paperPublication, publicationVenue, rememberPublication } from '../lib/publication';
 import { useWorkspace } from '../lib/workspace';
 import { paperDoi, type Publication } from '../../shared/publication.js';
@@ -35,7 +35,7 @@ async function lookup(): Promise<void> {
   try {
     const paperId = props.paper.literature_id;
     const url = `/api/papers/${encodeURIComponent(paperId)}/publication`;
-    const data = await w.api<Publication>(url, { method: 'POST' });
+    const data = await w.api<Publication>(url, json('POST', {}));
     rememberPublication(data);
     if (w.currentPaper.value?.literature_id === paperId) w.toast('出版信息已更新');
   } catch (cause) { error.value = (cause as Error).message; }

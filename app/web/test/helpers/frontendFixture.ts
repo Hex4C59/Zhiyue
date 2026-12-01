@@ -37,6 +37,7 @@ export interface FixturePaper extends Json {
 export interface TranslationApiCall {
   path: string;
   method: string;
+  headers: Headers;
   body?: any;
 }
 export interface VirtualLayout {
@@ -397,7 +398,7 @@ export async function fixture(
   }
   async function api(path: string, options: any = {}) {
     const body = typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
-    const call = { path, method: options.method || 'GET', body };
+    const call = { path, method: options.method || 'GET', headers: new Headers(options.headers), body };
     calls.push(call);
     if (classificationApi && (path.startsWith('/api/chats') || path.startsWith('/api/jobs/'))) {
       return classificationApi(call, async () => response(path, options, body, call));
