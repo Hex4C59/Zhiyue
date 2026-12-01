@@ -77,7 +77,7 @@ npm run desktop:build
 
 ### GitHub Releases 自动发布
 
-仓库包含 [`.github/workflows/release.yml`](../.github/workflows/release.yml)。推送形如 `v0.1.1` 的标签后，工作流会在 `windows-latest` 上构建 NSIS 安装包、生成更新签名、创建 GitHub Release，并上传安装包、`.sig` 和自动生成的 `latest.json`。
+仓库包含 [`.github/workflows/release.yml`](../.github/workflows/release.yml)。推送形如 `v0.1.1` 的标签后，工作流会在 `windows-latest` 上构建 NSIS 安装包、生成更新签名、创建 GitHub Release，并上传安装包、`.sig` 和 `latest.json`。Release 正文和更新提示均取自 `CHANGELOG.md` 中与标签同名的版本章节。
 
 首次使用前在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 配置：
 

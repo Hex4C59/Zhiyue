@@ -105,10 +105,13 @@ jobs:
           }
           $signature = (Get-Content -LiteralPath $signaturePath -Raw).Trim()
           $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$($installer.Name)"
-          $notes = "Zhiyue $($env:VERSION)"
-          if ($env:VERSION -eq '0.4.1') {
-            $notes += '。修复安装版本地服务无法启动的问题。'
-          }
+          $changelog = Get-Content -LiteralPath CHANGELOG.md -Raw -Encoding utf8
+          $versionPattern = [regex]::Escape($env:VERSION)
+          $section = [regex]::Match($changelog, "(?ms)^## v$versionPattern[ \t]*\r?\n(?<body>.*?)(?=^## |\z)")
+          $notes = $section.Groups['body'].Value.Trim()
+          if (-not $notes) { throw "CHANGELOG.md 缺少 $env:TAG 的变更说明。" }
+          $link = "https://github.com/$env:GITHUB_REPOSITORY/blob/$env:TAG/CHANGELOG.md"
+          "$notes`n`n[完整变更记录]($link)" | Set-Content -LiteralPath release-notes.md -Encoding utf8NoBOM
           $manifest = [ordered]@{
             version = $env:VERSION
             notes = $notes
@@ -134,16 +137,7 @@ jobs:
           name: Zhiyue ${{ env.VERSION }}
           make_latest: true
           fail_on_unmatched_files: true
-          body: |
-            Zhiyue ${{ env.VERSION }}
-
-            由 GitHub Actions 构建并签名的 Windows 安装包。
-
-            - 助手可联网按主题检索库外论文（OpenAlex、Crossref、arXiv、Google Scholar），自动排除库内已有版本，并记录筛选结论。
-            - 本地库检索支持多词匹配、相关性排序与分页，中文查询也能命中英文题名文献。
-            - 新增摘要补全：先查书目服务，再从本地 PDF 文字层抽取，扫描件用 MinerU OCR。摘要存入库文件，支持按研究内容检索。
-
-            [完整变更记录](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md)
+          body_path: release-notes.md
           files: |
             app/desktop/src-tauri/target/release/bundle/nsis/Zhiyue_${{ env.VERSION }}_x64-setup.exe
             app/desktop/src-tauri/target/release/bundle/nsis/Zhiyue_${{ env.VERSION }}_x64-setup.exe.sig
