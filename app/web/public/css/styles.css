@@ -864,7 +864,7 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
 .downloads-view { overflow:auto; padding:32px; flex:1; background:var(--bg); }
 .download-intro { padding:0 2px 22px; max-width:1160px; margin:0 auto; }
 .download-intro h2 { font-weight:650; font-size:19px; color:var(--ink); margin:0 0 7px; letter-spacing:-.2px; }
-.download-intro p { color:var(--muted); line-height:1.8; font-size:12px; margin:0; }
+.download-intro>p { color:var(--muted); line-height:1.8; font-size:12px; margin:0; }
 .download-columns {
   display:grid; grid-template-columns:minmax(340px,420px) minmax(0,1fr); gap:24px;
   align-items:start; max-width:1160px; margin:0 auto;
@@ -934,14 +934,25 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
 .job-card p,.batch-card p { color:var(--muted); font-size:12px; overflow-wrap:anywhere; line-height:1.8; }
 .job-card details { margin-top:12px; font-size:11px; color:var(--muted); }
 .job-history { margin-top:4px; }
-.job-history>summary { padding:6px 0; color:var(--muted); font-size:12px; cursor:pointer; }
-.job-history>summary:hover { color:var(--accent); }
+.job-history>summary,.download-diagnostics>summary { padding:6px 0; color:var(--muted); font-size:12px; cursor:pointer; }
+.job-history>summary:hover,.download-diagnostics>summary:hover { color:var(--accent); }
 .job-history>summary .muted { margin-left:6px; }
 .job-history .job-card { margin:8px 0 0; }
 .job-card.compact { padding:12px 14px; }
 .job-card.compact details { margin-top:8px; }
 .job-time { margin-left:auto; color:var(--faint); font-size:11px; }
 .history-link { margin-left:4px; text-decoration:underline; text-underline-offset:3px; }
+.download-diagnostics { margin-top:6px; }
+.diagnostic-panel { margin-top:4px; padding:12px 14px; font-size:12px; line-height:1.65; overflow-wrap:anywhere; }
+.diagnostic-tools { flex-wrap:wrap; gap:8px; margin-bottom:8px; }
+.diagnostic-panel p { margin:0; white-space:pre-wrap; }
+.diagnostic-list { margin:0; padding:0; list-style:none; max-height:min(42vh,420px); overflow:auto; }
+.diagnostic-list li { padding:9px 2px; border-top:1px solid var(--line); }
+.diagnostic-list p { margin-top:4px; }
+.diagnostic-meta { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; color:var(--muted); font-size:11px; }
+.diagnostic-meta code { font-family:var(--font-mono); }
+.diagnostic-meta time { margin-left:auto; }
+.diagnostic-meta .warning { color:var(--gold); background:var(--warning); }
 .paper-move-details ul { max-height:240px; overflow:auto; padding-left:1.4em; }
 .paper-move-details li { padding:4px 0; overflow-wrap:anywhere; }
 .paper-move-details li span { display:block; }

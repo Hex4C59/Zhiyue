@@ -12,6 +12,7 @@ for _entry in (str(_HERE), str(_HERE.parents[1] / 'downloader')):
         sys.path.insert(0, _entry)
 import discovery as search_records
 import abstracts_store
+import diagnostics_store
 from categories import library_lock
 from common import atomic_text, load, normalize_doi, save
 from library import md_rows, pick, publication_time
@@ -84,6 +85,10 @@ def save_publication(root, payload):
 
 
 def execute(root, operation, payload):
+    if operation == 'diagnostics.read':
+        return diagnostics_store.read(root)
+    if operation == 'diagnostics.append':
+        return diagnostics_store.append(root, payload['entries'])
     if operation in ('abstracts.read', 'abstracts.save'):
         return abstracts_store.operation(root, operation, payload)
     if operation == 'discovery.arxiv':

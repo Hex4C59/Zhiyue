@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { redact } from './lib/store.js';
+import { DiagnosticLog } from './lib/diagnostics.js';
 import { libraryDb } from './lib/libraryDb.js';
 import { lookupPublication } from './lib/publication.js';
 import { backfillAbstracts } from './lib/abstractBackfill.js';
@@ -496,6 +497,7 @@ export async function createApp({
   const paths = libraryPaths(root);
   const stateDir = configuredStateDir ?? paths.data;
   await ensureLibrary(paths);
+  const diagnostics = new DiagnosticLog(root);
   const connections = new Set<ServerResponse>();
   const python = resolvePython();
   const library = new Library({
@@ -548,8 +550,10 @@ export async function createApp({
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', CSP);
+    let local = false;
     try {
       checkRequest(req);
+      local = true;
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
       const route = url.pathname;
       const method = req.method ?? '';
@@ -568,6 +572,19 @@ export async function createApp({
         req.on('close', () => { clearInterval(timer); connections.delete(res); });
         return;
       }
+      if (route === '/api/diagnostics') {
+        if (method === 'GET') {
+          const state = url.searchParams.get('state');
+          if (state && !['pending', 'verified'].includes(state)) throw error('未知的复验状态。', 400);
+          const rows = await diagnostics.list();
+          return json(res, state ? rows.filter(row => (row.review?.state ?? 'pending') === state) : rows);
+        }
+        if (method === 'POST') {
+          if (req.headers.origin !== url.origin) throw error('请从本机界面上报诊断。', 403);
+          await diagnostics.frontend(await readJson(req, 4096));
+          return json(res, { saved: true }, 201);
+        }
+      }
       if (method === 'GET' && route === '/api/status') {
         return json(res, { ...chats.snapshot(), python, node: process.version, root });
       }
@@ -583,7 +600,10 @@ export async function createApp({
       }
       throw error('接口不存在。', 404);
     } catch (e) {
-      if (!res.headersSent) json(res, { error: redact(errorMessage(e)) }, httpStatus(e));
+      const status = httpStatus(e);
+      // checkRequest 先核对本机来源，再检查 JSON。415 也要留痕，跨站拒绝应在写库之前结束。
+      if (local || status === 415) void diagnostics.http(req, status, e);
+      if (!res.headersSent) json(res, { error: redact(errorMessage(e)) }, status);
       else res.end();
     }
   });
@@ -600,6 +620,7 @@ export async function createApp({
       server.closeIdleConnections();
       await jobs.close();
       await stopped;
+      await diagnostics.flush();
     })(),
   };
 }

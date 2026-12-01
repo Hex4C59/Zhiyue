@@ -2,6 +2,7 @@
 import { computed, inject, reactive, ref } from 'vue';
 import { categoryChoices } from '../lib/content';
 import { statusLabels } from '../lib/workspace';
+import DiagnosticsLog from './DiagnosticsLog.vue';
 import Icon from './Icon.vue';
 import PaperMoveDetails from './PaperMoveDetails.vue';
 import type { WorkspaceApi } from '../lib/workspace';
@@ -113,6 +114,7 @@ async function act(batch: string, action: string): Promise<void> {
           {{ showHistory ? '收起历史任务' : `历史任务（${completedJobs.length}）` }}
         </button>
       </p>
+      <DiagnosticsLog />
     </div>
     <div class="download-columns">
       <form id="download-form" class="surface download-form" @submit.prevent="submit">

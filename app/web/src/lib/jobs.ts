@@ -7,6 +7,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { downloaderScript, resolvePython } from './python.js';
 import { libraryPaths } from './paths.js';
 import { statusError } from './errors.js';
+import { redactLog as redact } from './logText.js';
 import { libraryDb, libraryDbSync } from './libraryDb.js';
 import type { Library } from './library.js';
 
@@ -107,15 +108,6 @@ const LOG_LIMIT = 100_000;
 const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
 const MAX_IMPORT_FILES = 100;
 const INTERRUPTED = '服务关闭，任务已中断；请检查批次后手动续跑';
-
-function redact(value: string): string {
-  return String(value)
-    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
-    .replace(/^.*(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|insttoken|(?:access[_-]?|refresh[_-]?)?token|password|secret|headers?)\s*["']?\s*[:=].*$/gim, '[敏感字段已隐藏]')
-    .replace(/https?:\/\/[^\s<>"']+/gi, '[URL已隐藏]')
-    .replace(/\b(?:Bearer|Basic)\s+[^\s,"'}]+/gi, '[认证已隐藏]')
-    .replace(/\b(?:sk-[\w-]{8,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/g, '[密钥已隐藏]');
-}
 
 function cleanField(value: unknown, max: number, label: string): string {
   if (value == null || value === '') return '';

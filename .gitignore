@@ -1,5 +1,6 @@
 # Private workspace, installed tools, exports and local maintenance
 /library/
+/.tmpwork/repair-nine/
 /releases/
 /tools/
 /app/desktop/src-tauri/resources/runtime/
