@@ -3,6 +3,7 @@ from contextlib import closing, contextmanager, nullcontext
 import os
 from pathlib import Path
 import sqlite3
+import stat
 
 VERSION = 1
 SCHEMA = '''
@@ -51,11 +52,17 @@ CREATE TABLE catalog_issues(position INTEGER PRIMARY KEY,details TEXT NOT NULL);
 def database_path(root):
     root = Path(root).resolve(strict=True)
     target = root / '.zhiyue/data/library.sqlite'
-    for item in [target.parent.parent, target.parent, target, *(Path(str(target) + s) for s in ('-journal','-wal','-shm'))]:
-        if os.path.lexists(item):
-            directory = item in (target.parent.parent, target.parent)
-            if item.resolve(strict=True) != item or not (item.is_dir() if directory else item.is_file()):
-                raise ValueError(f'数据库路径类型无效：{item}')
+    directories = (target.parent.parent, target.parent)
+    sidecars = [target.with_suffix(f'.sqlite-{name}') for name in ('journal', 'wal', 'shm')]
+    for item in (*directories, target, *sidecars):
+        # SQLite 提交后可立即删除日志。用一次 lstat 同时判断存在性和类型。
+        try:
+            info = item.lstat()
+        except FileNotFoundError:
+            continue
+        kind = stat.S_ISDIR if item in directories else stat.S_ISREG
+        if not kind(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f'数据库路径类型无效：{item}')
     return target
 
 

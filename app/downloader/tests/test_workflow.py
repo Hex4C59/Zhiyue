@@ -80,9 +80,11 @@ class WorkflowTests(unittest.TestCase):
    self.assertFalse(doctor(self.root)['instsci_launcher_exists'])
   with patch.dict(os.environ,{'LITERATURE_INSTSCI':str(launcher)}),patch('providers.ieee.subprocess.run') as submit:
    submit.return_value=subprocess.CompletedProcess([],0,'Job submitted: test-123\n','')
-   self.assertEqual(doctor(self.root)['instsci_launcher'],str(launcher))
+   resolved=doctor(self.root)['instsci_launcher']
+   self.assertTrue(launcher.samefile(resolved))
    result=ieee.prepare(self.root,d,state,[e],submit=True)
-   self.assertEqual(result['brokerId'],'test-123');self.assertIn(str(launcher),submit.call_args.args[0])
+   args=submit.call_args.args[0]
+   self.assertEqual(result['brokerId'],'test-123');self.assertEqual(args[args.index('-File')+1],resolved)
    self.assertEqual(load(d/'ieee/test-123.json')['queueHash'],sha256(d/'ieee/待下载.csv'))
 
  def test_ambiguous_titles_do_not_supply_a_doi(self):

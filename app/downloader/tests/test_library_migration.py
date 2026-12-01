@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 from pathlib import Path
 import shutil
@@ -40,6 +41,28 @@ class LibraryMigrationTests(unittest.TestCase):
         database.database_path(self.root).rename(self.base / 'converted.sqlite')
         shutil.copytree(self.dest / '.zhiyue', self.root / '.zhiyue', dirs_exist_ok=True)
         self.assertEqual(inventory(self.root), before)
+
+    def test_检查路径期间事务提交可回收日志(self):
+        target = self.data / 'library.sqlite'
+        journal = self.data / 'library.sqlite-journal'
+        with closing(sqlite3.connect(target)) as connection:
+            connection.execute('CREATE TABLE counter(value INTEGER)')
+            connection.execute('INSERT INTO counter VALUES (1)')
+            self.assertTrue(journal.is_file())
+            lstat = Path.lstat
+
+            def commit_after_stat(path):
+                info = lstat(path)
+                if path == journal:
+                    connection.commit()
+                return info
+
+            with patch.object(Path, 'lstat', commit_after_stat):
+                self.assertEqual(database.database_path(self.root), target)
+            self.assertFalse(journal.exists())
+        journal.mkdir()
+        with self.assertRaisesRegex(ValueError, '数据库路径类型无效'):
+            database.database_path(self.root)
 
     def test_interruption_after_commit_resumes_cleanup(self):
         backup(self.root, self.dest)
