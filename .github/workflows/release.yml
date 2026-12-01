@@ -106,8 +106,8 @@ jobs:
           $signature = (Get-Content -LiteralPath $signaturePath -Raw).Trim()
           $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$($installer.Name)"
           $notes = "Zhiyue $($env:VERSION)"
-          if ($env:VERSION -eq '0.4.0') {
-            $notes += '。助手可联网检索论文并记录筛选结论，本地检索支持分页与相关性排序，新增摘要补全（含扫描件 OCR）。'
+          if ($env:VERSION -eq '0.4.1') {
+            $notes += '。修复安装版本地服务无法启动的问题。'
           }
           $manifest = [ordered]@{
             version = $env:VERSION

@@ -1,5 +1,9 @@
 # 变更记录
 
+## v0.4.1
+
+- 修复安装版启动时本地服务无法启动的问题。`library_store.py` 原先会覆盖 Python 的模块搜索路径，导致安装目录下找不到同目录的 `discovery` 模块；现改为在保留原路径的前提下追回自身目录与 `downloader` 目录。
+
 ## v0.4.0
 
 - 助手可用 `discover_papers` 联网按主题找库外论文：支持 OpenAlex、Crossref、arXiv（含学科分类与首次提交日期）与 Google Scholar，每页 20 条、可翻页，并自动排除当前库已有版本。Scholar 额度耗尽时从备用来源未查过的页接续。
