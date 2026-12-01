@@ -4,7 +4,12 @@ import json
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'downloader'))
+# 本脚本与 discovery、abstracts_store 同目录；同时需要 downloader 下的 common、library 等。
+# 不能覆盖 sys.path：否则同目录模块会因当前工作目录不同而导入失败。
+_HERE = Path(__file__).resolve().parent
+for _entry in (str(_HERE), str(_HERE.parents[1] / 'downloader')):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
 import discovery as search_records
 import abstracts_store
 from categories import library_lock
