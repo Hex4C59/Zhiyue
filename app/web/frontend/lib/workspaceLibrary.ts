@@ -1,6 +1,6 @@
 import { nextTick } from 'vue';
 import { endpoint, json, readKey } from './content';
-import type { Category, JobRecord, Paper, UiState, WorkspaceState } from './types';
+import type { BatchHistoryChange, Category, DownloadRemoval, JobRecord, Paper, UiState, WorkspaceState } from './types';
 
 export type ApiFn = <T = unknown>(path: string, options?: RequestInit) => Promise<T>;
 
@@ -13,6 +13,8 @@ export interface LibraryResponse {
 export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+export const isFailedDownload = (job: JobRecord): boolean => job.status === 'failed' && Boolean(job.batch);
 
 export interface LibraryActionsDeps {
   state: WorkspaceState;
@@ -56,7 +58,8 @@ export function createWorkspaceLibraryActions({ state, api, toast, setPanel }: L
       return;
     }
     state.current = id;
-    // 重启后恢复到上次阅读的那篇：助手靠 state.current 判断“当前打开”的是哪一篇。
+    state.attachCurrentPaper = true;
+    // 重启后恢复到上次阅读的文献。
     saveUiState({ paperId: id });
     state.readerMode = 'pdf';
     state.notePath = '';
@@ -220,14 +223,59 @@ export function createWorkspaceLibraryActions({ state, api, toast, setPanel }: L
     return { job, skipped };
   }
 
+  let downloadRequest = 0;
   async function loadDownloads(): Promise<void> {
+    const request = ++downloadRequest;
+    // 快照只能移除发起请求时已知的失败记录。期间由事件送达的新任务另行保留。
+    const previousFailures = new Set([...state.jobs.values()].filter(isFailedDownload).map(job => job.id));
     try {
       const data = await api<{ jobs?: JobRecord[]; batches?: WorkspaceState['batches'] }>('/api/downloads');
-      for (const job of data.jobs || []) state.jobs.set(job.id, job);
-      state.batches = data.batches || [];
+      if (request !== downloadRequest) return;
+      if (!Array.isArray(data.jobs) || !Array.isArray(data.batches)) throw new Error('下载记录列表格式无效');
+      for (const job of data.jobs) {
+        previousFailures.delete(job.id);
+        if (!state.removedDownloadJobIds.has(job.id)) state.jobs.set(job.id, job);
+      }
+      for (const id of previousFailures) {
+        state.removedDownloadJobIds.add(id);
+        state.jobs.delete(id);
+      }
+      state.batches = data.batches;
       state.downloadsError = '';
     } catch (error) {
-      state.downloadsError = messageOf(error);
+      if (request === downloadRequest) state.downloadsError = messageOf(error);
+    }
+  }
+
+  async function removeDownloadRecord(target: DownloadRemoval): Promise<void> {
+    try {
+      await api('/api/downloads/remove', json('POST', target));
+      if ('jobId' in target) {
+        state.removedDownloadJobIds.add(target.jobId);
+        state.jobs.delete(target.jobId);
+      } else {
+        state.batches = state.batches.filter(batch => batch.batch !== target.batch);
+      }
+      toast('下载记录已删除');
+    } catch (error) {
+      toast(messageOf(error), true);
+    }
+    await loadDownloads();
+  }
+
+  async function updateBatchHistory(change: BatchHistoryChange): Promise<void> {
+    try {
+      const result = await api<{ batches: string[] }>('/api/downloads/history', json('POST', change));
+      const changed = new Set(result.batches);
+      for (const batch of state.batches) {
+        if (changed.has(batch.batch)) batch.hidden = change.action !== 'restore';
+      }
+      await loadDownloads();
+      if (change.action === 'restore') toast('批次已恢复到列表');
+      else if (change.action === 'hide') toast('批次已移入历史');
+      else toast(changed.size ? `已收起 ${changed.size} 个已归档批次` : '当前没有可收起的已归档批次');
+    } catch (error) {
+      toast(messageOf(error), true);
     }
   }
 
@@ -285,6 +333,8 @@ export function createWorkspaceLibraryActions({ state, api, toast, setPanel }: L
     deleteNote,
     importPdfs,
     loadDownloads,
+    removeDownloadRecord,
+    updateBatchHistory,
     createDownload,
     batchAction,
     refreshCatalog,

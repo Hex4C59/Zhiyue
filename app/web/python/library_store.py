@@ -13,11 +13,11 @@ for _entry in (str(_HERE), str(_HERE.parents[1] / 'downloader')):
 import discovery as search_records
 import abstracts_store
 import diagnostics_store
-from categories import library_lock
+import download_history
 from common import atomic_text, load, normalize_doi, save
-from library import md_rows, pick, publication_time
-import library_db as database
-import library_records as records
+from library.catalog import md_rows, pick, publication_time
+from storage import database, records
+from storage.locking import library_lock
 
 
 def save_note(root, payload):
@@ -104,7 +104,8 @@ def execute(root, operation, payload):
     if operation == 'init':
         with database.transaction(root):
             return None
-    if operation in ('jobs.read', 'uploads.read', 'catalog.read', 'state.read', 'batches.read', 'batches.list'):
+    if operation in ('jobs.read', 'uploads.read', 'catalog.read', 'state.read',
+                     'batches.read', 'batches.list', 'batches.summary'):
         if not database.database_path(root).exists():
             with database.transaction(root):
                 pass
@@ -128,10 +129,14 @@ def execute(root, operation, payload):
                 return records.state_read(db)
             if operation == 'batches.read':
                 return records.batch_read(db, payload['id'])
-            return [{'batch': key, 'entries': sum(header.get('counts', {}).values()), 'counts': header.get('counts', {}),
-                     'scope_note': header.get('scope_note', '')} for key, text in
-                    db.execute('SELECT id,details FROM download_batches ORDER BY id DESC') for header in [json.loads(text)]]
+            if operation == 'batches.summary':
+                return download_history.summaries(db, payload['id'])
+            return download_history.summaries(db)
     with database.transaction(root) as db:
+        if operation == 'downloads.remove':
+            return download_history.remove(db, payload)
+        if operation == 'batches.history':
+            return download_history.update(db, payload)
         if operation == 'discovery.filter':
             return search_records.filter_candidates(db, payload)
         if operation == 'discovery.round':

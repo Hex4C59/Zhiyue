@@ -74,6 +74,66 @@ test('日志立即脱敏且限长，通知每100毫秒合并，终态和关闭�
   assert.equal(saved[0]!.log, job.log);
 });
 
+test('摘要收尾后立即删除失败任务，排队快照、日志定时器和关闭都不能重建记录', async t => {
+  const { manager, root } = await fixture(t);
+  const batch = '终态竞争';
+  seed(root, 'batch', { batch_id: batch, entries: [{ item_id: 'I1', status: 'failed' }] });
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const readSummary = manager._summary.bind(manager);
+  t.mock.method(manager, '_summary', async (id: string) => { enter(); await gate; return readSummary(id); });
+  let removed: Promise<{ removed: true }> | undefined;
+  let repeated: Promise<void> | undefined;
+  t.mock.method(manager, 'emit', ({ job }: JobEvent) => {
+    if (job.status !== 'failed' || removed) return;
+    removed = manager.remove({ jobId: job.id });
+    repeated = assert.rejects(manager.remove({ jobId: job.id }), { statusCode: 404 });
+    // 模拟删除之后排进队列的旧快照和仍待合并的日志。
+    const original = manager.jobs.find(item => item.id === job.id)!;
+    manager._notify(original);
+    void manager._save();
+    manager._log(original, '延后刷新的日志');
+  });
+  const queued = await manager._enqueue({ batch }, async job => {
+    job.steps.push({ action: 'download', startedAt: job.createdAt, status: 'failed' });
+    throw Error('合成失败日志');
+  });
+  try {
+    await entered;
+    assert.equal(manager.getJob(queued.id)?.status, 'running');
+    await assert.rejects(manager.remove({ jobId: queued.id }), { statusCode: 409 });
+    await assert.rejects(manager.remove({ batch }), { statusCode: 409 });
+    assert.equal((await manager.listBatches())[0]?.canRemove, undefined);
+  } finally { release(); }
+  await manager.queue;
+  assert.deepEqual(await removed, { removed: true });
+  await repeated;
+  await manager.close();
+  const restarted = new JobManager({ root, stateDir: manager.stateDir });
+  try {
+    assert.deepEqual(restarted.listJobs(), []);
+    assert.equal((await restarted._summary(batch)).counts.failed, 1);
+  } finally { await restarted.close(); }
+});
+
+test('写库失败时保留任务和日志，修复后可重试删除', async t => {
+  const { manager, root } = await fixture(t);
+  const job = await manager._enqueue({ batch: '失败批次' }, async () => { throw Error('失败详情'); });
+  await manager.queue;
+  const before = manager.getJob(job.id);
+  const file = path.join(manager.stateDir, 'library.sqlite-wal');
+  await mkdir(file);
+  try {
+    await assert.rejects(manager.remove({ jobId: job.id }), /数据库路径类型无效/);
+    assert.deepEqual(manager.getJob(job.id), before);
+  } finally { await rm(file, { recursive: true }); }
+  assert.deepEqual(savedJobs(root), [before]);
+  assert.deepEqual(await manager.remove({ jobId: job.id }), { removed: true });
+  assert.deepEqual(savedJobs(root), []);
+});
+
 test('台账摘要读取同库 CLI 提交的记录，并验证批次目录', async t => {
   const { root, manager } = await fixture(t);
   const id = 'batch-one';

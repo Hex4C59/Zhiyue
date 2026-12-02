@@ -27,7 +27,8 @@ async function fixture(t: test.TestContext) {
   await mkdir(path.join(root, 'fixture'), { recursive: true });
   await mkdir(path.join(root, '.zhiyue/batches'), { recursive: true });
   await mkdir(path.join(root, '.zhiyue/tmp'), { recursive: true });
-  // A local Node fixture acts as the executable's script; no real downloads.
+  // 临时库也可位于工作区内；.py 后缀的 Node 夹具须明确使用 CommonJS。
+  await writeFile(path.join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
   const downloader = path.join(root, 'fixture/run.py');
   await writeFile(downloader, `
 const fs = require('node:fs'); const path = require('node:path');
@@ -131,6 +132,128 @@ test('action allowlist, explicit IEEE submission, refresh and restart recovery',
   const restarted = new JobManager({ root, stateDir }); await restarted.ready;
   assert.equal(requiredJob(restarted, 'old').status, 'failed'); assert.match(requiredJob(restarted, 'old').error ?? '', /中断/);
   assert.throws(() => new JobManager({ root, stateDir: path.dirname(root) }));
+});
+
+test('历史批次可续跑，忙碌期间可见，重启后仍能恢复原台账和文件', async t => {
+  const { root, manager, stateDir, downloader } = await fixture(t);
+  const paper = 'papers/topic/原文.pdf';
+  const source = 'papers/topic/原文.来源.json';
+  const batch = '旧批次';
+  const directory = path.join(root, '.zhiyue/batches', batch);
+  await mkdir(directory);
+  await mkdir(path.join(root, 'papers/topic'), { recursive: true });
+  await writeFile(path.join(root, paper), '%PDF-1.7 synthetic');
+  await writeFile(path.join(root, source), '{"origin":"fixture"}');
+  await writeFile(path.join(directory, '下载结果.md'), '旧台账');
+  const state = { batch_id: batch, counts: { archived: 1 }, scope_note: '旧记录',
+    entries: [{ item_id: 'I0001', status: 'archived', literature_id: 'L001', file: paper, source_record: source }] };
+  seed(root, 'batch', state);
+  for (const other of ['执行中', '排队中']) seed(root, 'batch', { ...state, batch_id: other });
+  const summary = await manager._summary(batch);
+  assert.deepEqual(await manager.updateHistory({ action: 'hide', batch }), { batches: [batch] });
+  assert.deepEqual(await manager._summary(batch), summary);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await manager._enqueue({ batch: '执行中' }, () => gate);
+    const queued = await manager.startAction({ batch, action: 'verify' });
+    await manager._enqueue({ batch: '排队中' }, async () => {});
+    assert.equal(manager.getJob(queued.id)?.status, 'queued');
+    assert.ok((await manager.listBatches()).every(row => !row.hidden));
+    for (const busy of ['执行中', '排队中', batch]) {
+      await assert.rejects(manager.updateHistory({ action: 'hide', batch: busy }), { statusCode: 409 });
+    }
+    assert.deepEqual(await manager.updateHistory({ action: 'hide-archived' }), { batches: [] });
+  } finally {
+    release();
+    await manager.queue;
+    await manager.close();
+  }
+  const restarted = new JobManager({ root, stateDir, python: process.execPath, downloader });
+  try {
+    const job = restarted.listJobs().find(row => row.batch === batch);
+    assert.equal(job?.status, 'completed', job?.log);
+    assert.deepEqual(job?.result, summary);
+    assert.deepEqual((await restarted.listBatches()).filter(row => row.hidden).map(row => row.batch), [batch]);
+    assert.deepEqual(await restarted.updateHistory({ action: 'restore', batch }), { batches: [batch] });
+    assert.ok((await restarted.listBatches()).every(row => !row.hidden));
+    assert.deepEqual(libraryDbSync(root, 'batches.read', { id: batch }), state);
+    assert.equal(await readFile(path.join(directory, '下载结果.md'), 'utf8'), '旧台账');
+    assert.equal(await readFile(path.join(root, source), 'utf8'), '{"origin":"fixture"}');
+    assert.equal(await readFile(path.join(root, paper), 'utf8'), '%PDF-1.7 synthetic');
+  } finally { await restarted.close(); }
+});
+
+test('删除失败批次跨重启保留台账、来源和 PDF；恢复历史无效，新任务重新显示', async t => {
+  const { manager, root, stateDir } = await fixture(t);
+  const batch = '失败批次 2025.1';
+  const file = 'papers/topic/test.pdf';
+  const source = 'papers/topic/test.来源.json';
+  const dir = path.join(root, '.zhiyue/batches', batch);
+  await mkdir(dir);
+  await mkdir(path.join(root, 'papers/topic'), { recursive: true });
+  await writeFile(path.join(dir, '下载结果.md'), '台账原件');
+  await writeFile(path.join(root, file), '%PDF-1.7 fixture');
+  await writeFile(path.join(root, source), '{"origin":"test"}');
+  const state = { batch_id: batch, entries: [{ item_id: 'I1', status: 'needs_review', file, source_record: source }] };
+  seed(root, 'batch', state);
+  const summary = await manager._summary(batch);
+  await manager.updateHistory({ batch, action: 'hide' });
+  assert.deepEqual(await manager.listBatches(), [{ ...summary, canRemove: true, hidden: true }]);
+  const results = await Promise.allSettled([manager.remove({ batch }), manager.remove({ batch })]);
+  assert.deepEqual(results[0], { status: 'fulfilled', value: { removed: true } });
+  assert.ok(results[1]?.status === 'rejected' && results[1].reason.statusCode === 404);
+  await manager.close();
+  const restarted = new JobManager({ root, stateDir });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    assert.deepEqual(await restarted.listBatches(), []);
+    await assert.rejects(restarted.updateHistory({ action: 'restore', batch }), { statusCode: 404 });
+    assert.deepEqual(await restarted._summary(batch), summary);
+    assert.deepEqual(libraryDbSync(root, 'batches.read', { id: batch }), state);
+    assert.equal(await readFile(path.join(root, file), 'utf8'), '%PDF-1.7 fixture');
+    assert.equal(await readFile(path.join(root, source), 'utf8'), '{"origin":"test"}');
+    assert.equal(await readFile(path.join(dir, '下载结果.md'), 'utf8'), '台账原件');
+    const running = await restarted._enqueue({ title: '占用队列' }, () => gate);
+    const queued = await restarted._enqueue({ batch }, async () => {});
+    assert.deepEqual(await restarted.listBatches(), [summary]);
+    assert.equal(restarted.getJob(queued.id)?.status, 'queued');
+    await assert.rejects(restarted.remove({ jobId: queued.id }), { statusCode: 409 });
+    await assert.rejects(restarted.remove({ batch }), { statusCode: 409 });
+    release();
+    await restarted.queue;
+    for (const job of [running, queued]) {
+      await assert.rejects(restarted.remove({ jobId: job.id }), { statusCode: 409 });
+    }
+    const unrelated = await restarted._enqueue({ kind: 'paper-move' }, async () => { throw Error('移动失败'); });
+    await restarted.queue;
+    await assert.rejects(restarted.remove({ jobId: unrelated.id }), { statusCode: 409 });
+    assert.deepEqual(await restarted.listBatches(), [{ ...summary, canRemove: true }]);
+  } finally { release(); await restarted.close(); }
+});
+
+test('删除批次在写事务内复核实际条目与其他写入方已受理的任务', async t => {
+  const { manager, root } = await fixture(t);
+  const batch = '变更中的批次';
+  const setStatus = (status: string) => seed(root, 'batch', { batch_id: batch, counts: { failed: 1 },
+    entries: [{ item_id: 'I1', status }] });
+  setStatus('failed');
+  assert.equal((await manager.listBatches())[0]?.canRemove, true);
+  setStatus('verified');
+  await assert.rejects(manager.remove({ batch }), { statusCode: 409 });
+  setStatus('failed');
+  const external = { id: 'external', title: '其他写入方', batch, steps: [], log: '',
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  for (const status of ['queued', 'running']) {
+    libraryDbSync(root, 'jobs.save', { jobs: [{ ...external, status }] });
+    assert.equal((await manager.listBatches())[0]?.canRemove, undefined);
+    await assert.rejects(manager.remove({ batch }), { statusCode: 409 });
+  }
+  libraryDbSync(root, 'jobs.save', { jobs: [{ ...external, status: 'completed' }] });
+  assert.deepEqual(await manager.remove({ batch }), { removed: true });
+  assert.deepEqual(savedJobs(root).map(job => job.id), [external.id]);
+  await manager.close();
 });
 
 test('从库根别名启动时任务仍可运行，状态目录不得链接到库外', async (t) => {
@@ -409,8 +532,6 @@ await restarted.close();
 test('归类入口在真实CLI结束后保留成功步骤、目录阻止项及逐项失败或repair回执', async (t) => {
   for (const repair of [false, true]) await t.test(repair ? '需要修复' : '逐项失败', async (t) => {
     const { root, stateDir, manager, downloader, calls } = await fixture(t);
-    // 临时库也可位于工作区内；.py 后缀的 Node 夹具须明确使用 CommonJS。
-    await writeFile(path.join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
     await writeFile(downloader, `
 const fs = require('node:fs'); const path = require('node:path');
 const args = process.argv.slice(2); const root = args[1]; const command = args[2];

@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, inject, reactive, ref } from 'vue';
+import { computed, inject, nextTick, reactive, ref } from 'vue';
 import { categoryChoices } from '../lib/content';
-import { statusLabels } from '../lib/workspace';
+import { activeJob, statusLabels } from '../lib/workspace';
+import { isFailedDownload } from '../lib/workspaceLibrary';
+import ConfirmDialog from './ConfirmDialog.vue';
 import DiagnosticsLog from './DiagnosticsLog.vue';
 import Icon from './Icon.vue';
 import PaperMoveDetails from './PaperMoveDetails.vue';
 import type { WorkspaceApi } from '../lib/workspace';
-import type { JobRecord } from '../lib/types';
+import type { BatchHistoryChange, BatchRecord, DownloadRemoval, JobRecord } from '../lib/types';
 
 const workspace = inject('workspace') as WorkspaceApi;
 const state = workspace.state;
@@ -43,18 +45,39 @@ const entryCount = computed<number>(() => {
 });
 const flowSteps = ['导入清单', '查重下载', '身份核验', '归档编号'];
 const jobs = computed(() => [...state.jobs.values()].reverse());
-// 下载、核验、归档与刷新索引共用 jobs.json；已结束的任务只在「历史任务」里保留最近若干条，
-// 否则每次刷新索引都会在右栏留下一条常驻卡片。失败任务仍作为待处理项直接显示。
+// 已完成任务保留最近的日志入口。失败任务仍作为待处理项直接显示。
 const finished = (job: JobRecord): boolean => job.status === 'completed';
 const activeJobs = computed(() => jobs.value.filter((job) => !finished(job)));
 const completedJobs = computed(() => jobs.value.filter(finished));
 const historyJobs = computed(() => completedJobs.value.slice(0, 20));
 const showHistory = ref(false);
+const showBatchHistory = ref(false);
+const historyBusy = ref(false);
+const deleteTarget = ref<DownloadRemoval | null>(null);
+const deleting = ref(false);
+let deleteTrigger: HTMLButtonElement | null = null;
+const deleteMessage = computed(() => {
+  const target = deleteTarget.value;
+  if (!target) return '';
+  if ('batch' in target) return `从下载中心和历史批次中永久移除「${target.batch}」的列表记录。`;
+  const job = state.jobs.get(target.jobId);
+  return `永久删除「${job?.title || job?.batch || target.jobId}」的任务记录、执行步骤和日志。`;
+});
+const busyBatches = computed(() => {
+  const busy = new Set(pendingActions);
+  for (const job of jobs.value) if (job.batch && activeJob(job)) busy.add(job.batch);
+  return busy;
+});
+const inHistory = (batch: BatchRecord) => batch.hidden && !busyBatches.value.has(batch.batch);
+const currentBatches = computed(() => state.batches.filter(batch => !inHistory(batch)));
+const historyBatches = computed(() => state.batches.filter(inHistory));
+const canHideArchived = computed(() => currentBatches.value.some(batch =>
+  batch.entries > 0 && batch.counts.archived === batch.entries && !busyBatches.value.has(batch.batch)));
 const hasActiveWork = computed(
-  () => Boolean(state.downloadsError) || activeJobs.value.length > 0 || state.batches.length > 0,
+  () => Boolean(state.downloadsError) || activeJobs.value.length > 0 || currentBatches.value.length > 0,
 );
-// 没有进行中任务与批次时收起整块区域，历史记录只在说明行点链接时才占右栏。
-const showResults = computed(() => hasActiveWork.value || (showHistory.value && completedJobs.value.length > 0));
+const showResults = computed(() => hasActiveWork.value || (showHistory.value && completedJobs.value.length > 0)
+  || (showBatchHistory.value && historyBatches.value.length > 0));
 const showHistoryLink = computed(() => !hasActiveWork.value && completedJobs.value.length > 0);
 const historyTime = (job: JobRecord): string => {
   const time = new Date(job.updatedAt || job.createdAt || '');
@@ -92,13 +115,47 @@ async function submit(): Promise<void> {
   }
 }
 async function act(batch: string, action: string): Promise<void> {
-  const key = `${batch}:${action}`;
-  if (pendingActions.has(key)) return;
-  pendingActions.add(key);
+  if (busyBatches.value.has(batch) || historyBusy.value) return;
+  pendingActions.add(batch);
   try {
     await workspace.batchAction(batch, action);
   } finally {
-    pendingActions.delete(key);
+    pendingActions.delete(batch);
+  }
+}
+function requestDelete(target: DownloadRemoval, event: MouseEvent): void {
+  deleteTrigger = event.currentTarget as HTMLButtonElement;
+  deleteTarget.value = target;
+}
+async function closeDelete(): Promise<void> {
+  deleteTarget.value = null;
+  await nextTick();
+  const fallback = document.getElementById('refresh-downloads') ?? document.getElementById('download-input');
+  (deleteTrigger?.isConnected ? deleteTrigger : fallback)?.focus({ preventScroll: true });
+  deleteTrigger = null;
+}
+async function confirmDelete(): Promise<void> {
+  if (!deleteTarget.value || deleting.value) return;
+  deleting.value = true;
+  try {
+    await workspace.removeDownloadRecord(deleteTarget.value);
+  } finally {
+    deleting.value = false;
+    await closeDelete();
+  }
+}
+async function changeHistory(change: BatchHistoryChange): Promise<void> {
+  if (historyBusy.value) return;
+  const trigger = document.activeElement;
+  historyBusy.value = true;
+  try {
+    await workspace.updateBatchHistory(change);
+  } finally {
+    historyBusy.value = false;
+  }
+  await nextTick();
+  if (trigger && !trigger.isConnected && document.activeElement === document.body) {
+    document.querySelector<HTMLButtonElement>('#batch-history-toggle, [data-hide-batch]:not(:disabled)')?.focus();
   }
 }
 </script>
@@ -112,6 +169,10 @@ async function act(batch: string, action: string): Promise<void> {
         <button v-if="showHistoryLink" type="button" class="text-button history-link"
           @click="showHistory = !showHistory">
           {{ showHistory ? '收起历史任务' : `历史任务（${completedJobs.length}）` }}
+        </button>
+        <button v-if="historyBatches.length" id="batch-history-toggle" type="button" class="text-button history-link"
+          :aria-expanded="showBatchHistory" @click="showBatchHistory = !showBatchHistory">
+          {{ showBatchHistory ? '收起历史批次' : `历史批次（${historyBatches.length}）` }}
         </button>
       </p>
       <DiagnosticsLog />
@@ -194,15 +255,15 @@ async function act(batch: string, action: string): Promise<void> {
             <article v-for="job in activeJobs" :key="job.id" class="job-card">
               <div class="job-heading">
                 <h4>{{ job.title || job.batch || job.id }}</h4>
-                <span
-                  class="status-badge"
-                  :class="{
-                    failed: ['error', 'failed'].includes(job.status),
-                    running: ['queued', 'pending', 'running'].includes(job.status),
-                  }"
-                >
-                  {{ statusLabels[job.status] || job.status || '状态待确认' }}</span
-                >
+                <div class="download-record-tools">
+                  <span class="status-badge"
+                    :class="{ failed: ['error', 'failed'].includes(job.status), running: activeJob(job) }">
+                    {{ statusLabels[job.status] || job.status || '状态待确认' }}
+                  </span>
+                  <button v-if="isFailedDownload(job)" type="button" class="text-button remove-record"
+                    :data-remove-job="job.id" :aria-label="`删除失败任务记录 ${job.title || job.id}`"
+                    @click="requestDelete({ jobId: job.id }, $event)">删除记录</button>
+                </div>
               </div>
               <p v-if="job.error" class="error-text">{{ errorText(job.error) }}</p>
               <p>{{ job.message || job.action || '' }}</p>
@@ -236,13 +297,23 @@ async function act(batch: string, action: string): Promise<void> {
           </template>
         </div>
         <div id="download-batches">
-          <div v-if="state.batches.length" class="section-heading"><h3>已有下载批次</h3></div>
-          <article v-for="batch in state.batches" :key="batch.batch" class="batch-card">
+          <div v-if="currentBatches.length" class="section-heading">
+            <h3>已有下载批次</h3>
+            <button type="button" class="text-button" data-hide-archived :disabled="historyBusy || !canHideArchived"
+              title="将所有条目都已归档的空闲批次移入历史" @click="changeHistory({ action: 'hide-archived' })">
+              收起已归档批次
+            </button>
+          </div>
+          <article v-for="batch in currentBatches" :key="batch.batch" class="batch-card">
             <div class="job-heading">
               <h4>{{ batch.batch }}</h4>
-              <span class="status-badge">
-                {{ batch.entries }} 条</span
-              >
+              <div class="download-record-tools">
+                <span class="status-badge">{{ batch.entries }} 条</span>
+                <button v-if="batch.canRemove" type="button" class="text-button remove-record"
+                  :data-remove-batch="batch.batch" :aria-label="`删除批次记录 ${batch.batch}`"
+                  :disabled="historyBusy || busyBatches.has(batch.batch)"
+                  @click="requestDelete({ batch: batch.batch }, $event)">删除记录</button>
+              </div>
             </div>
             <p>{{ counts(batch.counts) }}</p>
             <div class="batch-actions">
@@ -250,18 +321,43 @@ async function act(batch: string, action: string): Promise<void> {
                 v-for="[action, label] in actions"
                 :key="action"
                 class="button subtle"
-                :disabled="pendingActions.has(`${batch.batch}:${action}`)"
+                :disabled="historyBusy || busyBatches.has(batch.batch)"
                 @click="act(batch.batch, action)"
               >
                 {{ label }}
               </button>
+              <button type="button" class="text-button batch-history-action" :data-hide-batch="batch.batch"
+                :aria-label="`将 ${batch.batch} 移入历史`" :disabled="historyBusy || busyBatches.has(batch.batch)"
+                title="收起此批次，之后可从历史批次恢复" @click="changeHistory({ action: 'hide', batch: batch.batch })">
+                移入历史
+              </button>
             </div>
           </article>
+          <template v-if="showBatchHistory && historyBatches.length">
+            <div class="section-heading"><h3>历史批次</h3></div>
+            <article v-for="batch in historyBatches" :key="batch.batch" class="batch-card">
+              <div class="job-heading">
+                <h4>{{ batch.batch }}</h4>
+                <div class="download-record-tools">
+                  <button type="button" class="button subtle" :data-restore-batch="batch.batch" :disabled="historyBusy"
+                    :aria-label="`将 ${batch.batch} 恢复到列表`"
+                    @click="changeHistory({ action: 'restore', batch: batch.batch })">恢复到列表</button>
+                  <button v-if="batch.canRemove" type="button" class="text-button remove-record"
+                    :data-remove-batch="batch.batch" :aria-label="`删除批次记录 ${batch.batch}`" :disabled="historyBusy"
+                    @click="requestDelete({ batch: batch.batch }, $event)">删除记录</button>
+                </div>
+              </div>
+              <p>{{ counts(batch.counts) || `${batch.entries} 条` }}</p>
+            </article>
+          </template>
         </div>
       </div>
     </div>
     <ol v-if="!showResults" class="download-steps" aria-label="任务流程">
       <li v-for="(step, index) in flowSteps" :key="step"><i>{{ index + 1 }}</i>{{ step }}</li>
     </ol>
+    <ConfirmDialog v-if="deleteTarget" :title="'batch' in deleteTarget ? '删除批次记录？' : '删除失败任务记录？'"
+      :message="deleteMessage" confirm-label="删除记录" danger :busy="deleting"
+      @cancel="closeDelete" @confirm="confirmDelete" />
   </section>
 </template>

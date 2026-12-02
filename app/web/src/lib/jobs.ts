@@ -37,6 +37,8 @@ export interface BatchSummary {
   scope_note: string;
 }
 
+type BatchListRow = BatchSummary & { hidden?: true; canRemove?: true };
+
 export interface JobRecord {
   id: string;
   batch: string | null;
@@ -310,32 +312,42 @@ export class JobManager {
     return this.closing;
   }
 
-  _save(): Promise<void> {
-    const changed = [...this.dirty];
-    this.dirty.clear();
-    const jobs = changed.map(job => clone(job));
-    const operation = this.persistence.then(async () => {
-      if (jobs.length) await libraryDb(this.root, 'jobs.save', { jobs });
-    }).catch(error => {
-      for (const job of changed) if (this.jobs.includes(job)) this.dirty.add(job);
-      throw error;
-    });
+  private persist<T>(work: () => Promise<T>): Promise<T> {
+    const operation = this.persistence.then(work);
     this.persistence = operation.catch(() => {});
     return operation;
   }
 
-  _notify(job: JobRecord): void {
+  _save(): Promise<void> {
+    const changed = [...this.dirty];
+    this.dirty.clear();
+    const snapshots = changed.map(job => clone(job));
+    return this.persist(async () => {
+      // 排队期间删除可能已提交，旧快照不得通过 UPSERT 重新创建任务。
+      const jobs = snapshots.filter((_, index) => this.jobs.includes(changed[index]!));
+      try {
+        if (jobs.length) await libraryDb(this.root, 'jobs.save', { jobs });
+      } catch (error) {
+        for (const job of changed) if (this.jobs.includes(job)) this.dirty.add(job);
+        throw error;
+      }
+    });
+  }
+
+  _notify(job: JobRecord, save = false): Promise<void> | void {
     this.dirty.add(job);
     const timer = this.logTimers.get(job.id);
     if (timer !== undefined) clearTimeout(timer);
     this.logTimers.delete(job.id);
     job.updatedAt = stamp();
+    const saving = save ? this._save() : undefined;
     try {
       const result = this.emit({ type: 'job', job: clone(job) });
       if (result && typeof (result as Promise<unknown>).catch === 'function') {
         (result as Promise<unknown>).catch(() => {});
       }
     } catch { /* UI listeners do not stop downloads. */ }
+    return saving;
   }
 
   _log(job: JobRecord, message: string): void {
@@ -394,7 +406,7 @@ export class JobManager {
   }
 
   async _summary(batch: string): Promise<BatchSummary> {
-    const record = (await this.listBatches()).find(row => row.batch === batch);
+    const record = await libraryDb<BatchSummary | null>(this.root, 'batches.summary', { id: batch });
     if (!record) throw fail('批次不存在');
     return record;
   }
@@ -410,8 +422,70 @@ export class JobManager {
     return byDigest;
   }
 
-  async listBatches(): Promise<BatchSummary[]> {
-    return libraryDb<BatchSummary[]>(this.root, 'batches.list');
+  async listBatches(): Promise<BatchListRow[]> {
+    const batches = await libraryDb<BatchListRow[]>(this.root, 'batches.list');
+    // 读取 SQLite 快照期间可能有新的入队请求，其首次存盘尚未返回。
+    const active = new Set(this.jobs.filter(job => job.status === 'queued' || job.status === 'running')
+      .map(job => job.batch));
+    for (const row of batches) if (active.has(row.batch)) {
+      delete row.hidden;
+      delete row.canRemove;
+    }
+    return batches;
+  }
+
+  async remove(body: Record<string, unknown>): Promise<{ removed: true }> {
+    this._assertOpen();
+    const keys = Object.keys(body);
+    const key = keys[0];
+    if (keys.length !== 1 || (key !== 'jobId' && key !== 'batch')) throw fail('请只提供任务或批次编号');
+    const id = body[key];
+    if (typeof id !== 'string' || !id.trim()) throw fail('编号不能为空');
+    return this.persist(async () => {
+      const job = key === 'jobId' ? this.jobs.find(item => item.id === id) : undefined;
+      if (key === 'jobId') {
+        if (!job) throw statusError('任务不存在', 404);
+        if (job.status !== 'failed' || !job.batch?.trim()) throw statusError('只能删除失败的下载任务', 409);
+      } else if (this.jobs.some(item => item.batch === id && (item.status === 'queued' || item.status === 'running'))) {
+        throw statusError('批次有排队或运行中的任务', 409);
+      }
+      const result = await libraryDb<{ removed: true } | { error: 'missing' | 'ineligible' }>(
+        this.root, 'downloads.remove', { [key]: id },
+      );
+      if ('error' in result) {
+        if (result.error === 'missing') throw statusError(job ? '任务不存在' : '批次不存在', 404);
+        throw statusError(job ? '只能删除失败的下载任务' : '仅可删除空闲且全部条目待处理的失败批次', 409);
+      }
+      if (job) {
+        clearTimeout(this.logTimers.get(job.id));
+        this.logTimers.delete(job.id);
+        this.dirty.delete(job);
+        this.jobs = this.jobs.filter(item => item !== job);
+      }
+      return result;
+    });
+  }
+
+  async updateHistory(body: Record<string, unknown>): Promise<{ batches: string[] }> {
+    const { action, batch } = body;
+    if (action !== 'hide' && action !== 'restore' && action !== 'hide-archived') throw fail('批次历史操作无效');
+    // CLI 旧批次名可含空格和标点。历史接口只按台账主键匹配，不把编号用作路径。
+    const fields = Object.keys(body).length;
+    if (action === 'hide-archived') {
+      if (fields !== 1) throw fail('整批收起只接受 action 参数');
+    } else if (fields !== 2 || typeof batch !== 'string' || !batch.trim()) {
+      throw fail('请提供有效的批次编号');
+    }
+    // 先等已发起的任务持久化，再由同一库写事务判断忙碌状态与实际条目。
+    await this.persistence;
+    const result = await libraryDb<{ batches: string[] } | { error: 'missing' | 'busy' }>(
+      this.root, 'batches.history', { action, batch },
+    );
+    if ('error' in result) {
+      if (result.error === 'missing') throw statusError('批次不存在', 404);
+      throw statusError('批次有排队或运行中的任务', 409);
+    }
+    return result;
   }
 
   async _run(job: JobRecord, command: string, args: string[] = [], onOutput?: (output: string) => void): Promise<void> {
@@ -513,6 +587,7 @@ export class JobManager {
     this._notify(job);
     if (this.closed) return clone(job);
     this.queue = this.queue.catch(() => {}).then(async () => {
+      let terminal: JobStatus = 'failed';
       try {
         this._assertOpen();
         job.status = 'running';
@@ -521,9 +596,8 @@ export class JobManager {
         this._assertOpen();
         await work(job);
         this._assertOpen();
-        job.status = job.moveResult?.items.some(({ status }) => status === 'blocked') ? 'partial' : 'completed';
+        terminal = job.moveResult?.items.some(({ status }) => status === 'blocked') ? 'partial' : 'completed';
       } catch (error) {
-        job.status = 'failed';
         job.error = this.closed ? INTERRUPTED : redact((error as Error).message).slice(-LOG_LIMIT);
         this._log(job, `\n${job.error}\n`);
       } finally {
@@ -535,8 +609,9 @@ export class JobManager {
             this._log(job, `\n无法读取批次结果：${(error as Error).message}\n`);
           }
         }
-        this._notify(job);
-        await this._save();
+        // 摘要和日志齐备后才发布终态，监听者立即删除时终态保存已在其前入队。
+        job.status = terminal;
+        await this._notify(job, true);
       }
     });
     // Attach a handler immediately for disk failures; later jobs may still proceed.

@@ -54,6 +54,7 @@ export function createWorkspaceEvents({
   }
 
   function mergeJob(job: JobRecord): boolean {
+    if (state.removedDownloadJobIds.has(job.id)) return false;
     const previous = state.jobs.get(job.id);
     if (previous && ((!activeJob(previous) && activeJob(job)) ||
       (previous.updatedAt && job.updatedAt && job.updatedAt < previous.updatedAt))) return false;
@@ -198,7 +199,10 @@ export function createWorkspaceEvents({
         state.eventsOpen = true;
         loadStatus();
         void loadTranslations(connectedBefore);
-        if (connectedBefore) void loadChats();
+        if (connectedBefore) {
+          void loadChats();
+          if (state.view === 'downloads') void loadDownloads();
+        }
         connectedBefore = true;
         if (state.chat) syncChat(state.chat.id).catch(() => {});
       };

@@ -401,6 +401,119 @@ test('已结束的维护任务收进历史任务，进行中任务直接显示',
   assert.equal(page.$('.download-intro .history-link'), null);
 });
 
+test('收起已归档批次保留待办，单个批次可在刷新后从历史恢复', async t => {
+  const batches = [
+    { batch: 'done', entries: 2, counts: { archived: 2 }, hidden: false },
+    { batch: 'mixed', entries: 15, counts: { archived: 12, needs_metadata: 3 }, hidden: false },
+    { batch: 'busy', entries: 1, counts: { archived: 1 }, hidden: false },
+  ];
+  const page = await fixture(t, { downloadApi: ({ method, path, body }) => {
+    if (path === '/api/downloads' && method === 'GET') {
+      return { jobs: [{ id: 'running', batch: 'busy', status: 'running' }], batches: structuredClone(batches) };
+    }
+    assert.equal(path, '/api/downloads/history');
+    assert.equal(method, 'POST');
+    const row = batches.find(({ batch }) => batch === (body.action === 'hide-archived' ? 'done' : body.batch));
+    assert.ok(row);
+    row.hidden = body.action !== 'restore';
+    return { batches: [row.batch] };
+  } });
+  click(page.$('[data-view="downloads"]'));
+  await until(() => page.$('[data-hide-batch="mixed"]'));
+  assert.ok(page.$('[data-hide-batch="busy"]').disabled);
+  assert.match(page.$('#download-batches').textContent, /已归档 12 · 待补元数据 3/);
+  click(page.$('[data-hide-archived]'));
+  await until(() => !page.$('[data-hide-batch="done"]') && page.$('[data-hide-archived]').disabled);
+  assert.ok(page.$('[data-hide-batch="mixed"]'));
+  await until(() => !page.$('[data-hide-batch="mixed"]').disabled);
+  click(page.$('[data-hide-batch="mixed"]'));
+  await until(() => page.$('#batch-history-toggle').textContent.includes('2'));
+  await page.workspace.loadDownloads();
+  assert.equal(page.$('[data-hide-batch="mixed"]'), null);
+  click(page.$('#batch-history-toggle'));
+  await until(() => page.$('[data-restore-batch="mixed"]'));
+  click(page.$('[data-restore-batch="mixed"]'));
+  await until(() => page.$('[data-hide-batch="mixed"]') && !page.$('[data-restore-batch="mixed"]'));
+  assert.ok(page.$('[data-restore-batch="done"]'));
+  assert.deepEqual(page.calls.filter(call => call.path.endsWith('/downloads/history')).map(call => call.body), [
+    { action: 'hide-archived' }, { action: 'hide', batch: 'mixed' }, { action: 'restore', batch: 'mixed' },
+  ]);
+});
+
+test('失败下载任务确认后删除，取消与延迟到达的任务事件按当前选择处理', async t => {
+  const failed = { id: 'failed-download', batch: '批次甲', status: 'failed', title: '测试下载' };
+  let jobs = [failed, { ...failed, id: 'queued', status: 'queued' }, { ...failed, id: 'maintenance', batch: '' }];
+  const page = await fixture(t, { downloadApi: ({ path, method, body }) => {
+    if (path === '/api/downloads') return { jobs: structuredClone(jobs), batches: [] };
+    assert.equal(path, '/api/downloads/remove');
+    assert.equal(method, 'POST');
+    assert.deepEqual(body, { jobId: failed.id });
+    jobs = jobs.filter(job => job.id !== body.jobId);
+    return { removed: true };
+  } });
+  click(page.$('[data-view="downloads"]'));
+  await flush();
+  const button = page.$('[data-remove-job="failed-download"]');
+  assert.equal(page.target.querySelectorAll('[data-remove-job]').length, 1);
+  click(button);
+  await until(() => page.$('.confirm-dialog[open]'));
+  assert.match(page.$('.confirm-head').textContent, /测试下载.*步骤和日志/);
+  assert.equal(document.activeElement, page.$('.confirm-actions .subtle'));
+  click(page.$('.confirm-actions .subtle'));
+  await until(() => !page.$('.confirm-dialog'));
+  assert.equal(document.activeElement, button);
+  assert.ok(!page.calls.some(call => call.path === '/api/downloads/remove'));
+  click(button);
+  await until(() => page.$('[data-confirm-accept]'));
+  click(page.$('[data-confirm-accept]'));
+  await until(() => !page.$('.confirm-dialog'));
+  assert.ok(!page.workspace.state.jobs.has(failed.id));
+  page.workspace.receive({ type: 'job', job: failed });
+  await page.workspace.loadDownloads();
+  assert.equal(page.$('[data-job-details="failed-download"]'), null);
+  assert.ok(page.$('[data-job-details="queued"]'));
+  // 另一窗口删除了列表中已知的失败任务，本窗口刷新时也要移除旧卡片。
+  page.workspace.receive({ type: 'job', job: { ...failed, id: 'other-window' } });
+  assert.ok(page.workspace.state.jobs.has('other-window'));
+  await page.workspace.loadDownloads();
+  assert.ok(!page.workspace.state.jobs.has('other-window'));
+});
+
+test('从历史批次删除失败记录，批次变忙或夹有已归档条目时保留卡片', async t => {
+  const failed = { batch: '旧批次', entries: 1, counts: { needs_access: 1 }, hidden: true, canRemove: true };
+  const mixed = { batch: '混合批次', entries: 2, counts: { archived: 1, failed: 1 } };
+  let removed = false;
+  let busy = true;
+  const page = await fixture(t, { downloadApi: ({ path, body }) => {
+    if (path === '/api/downloads') return { jobs: [], batches: removed ? [mixed] : [failed, mixed] };
+    assert.equal(path, '/api/downloads/remove');
+    assert.deepEqual(body, { batch: '旧批次' });
+    if (busy) throw new Error('批次正在执行');
+    removed = true;
+    return { removed: true };
+  } });
+  click(page.$('[data-view="downloads"]'));
+  await until(() => page.$('#batch-history-toggle'));
+  assert.equal(page.$('[data-remove-batch="混合批次"]'), null);
+  click(page.$('#batch-history-toggle'));
+  const remove = async () => {
+    await until(() => page.$('[data-remove-batch="旧批次"]'));
+    click(page.$('[data-remove-batch="旧批次"]'));
+    await until(() => page.$('[data-confirm-accept]'));
+    assert.match(page.$('.confirm-head').textContent, /历史批次.*旧批次/);
+    click(page.$('[data-confirm-accept]'));
+    await until(() => !page.$('.confirm-dialog'));
+  };
+  await remove();
+  assert.ok(page.$('[data-restore-batch="旧批次"]'));
+  assert.match(page.$('#toast-region').textContent, /批次正在执行/);
+  busy = false;
+  await remove();
+  await page.workspace.loadDownloads();
+  assert.equal(page.$('#batch-history-toggle'), null);
+  assert.ok(page.$('[data-hide-batch="混合批次"]'));
+});
+
 test('只有历史任务时收起任务面板，可从说明行展开和收起', async (t) => {
   const page = await fixture(t);
   click(page.$('[data-view="downloads"]'));

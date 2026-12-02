@@ -54,6 +54,103 @@ test('编译产物定位 app/downloader 与项目虚拟环境', () => {
   assert.equal(typeof resolvePython(), 'string');
 });
 
+test('下载批次历史按实际条目成批收起，重复请求只返回本次变更', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'literature-batch-history-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  // 模拟没有可见性表的旧库，批头统计与实际条目故意不一致。
+  const archived = '旧批次 1.0';
+  for (const [batch_id, states] of Object.entries({ [archived]: ['archived', 'archived'],
+    混合: ['archived', 'needs_review'], 空批次: [], 未完成: ['pending'] })) {
+    seed(root, 'batch', { batch_id, counts: { archived: 1 },
+      entries: states.map((status, index) => ({ item_id: `I${index}`, status })) });
+  }
+  const app = await createApp({ root, connectPi: false });
+  try {
+    await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    const address = app.server.address();
+    assert.ok(address && typeof address === 'object');
+    const base = `http://127.0.0.1:${address.port}/api/downloads`;
+    const post = (body: unknown) => fetch(base + '/history', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const hidden = async () => {
+      const data = await readJson<{ batches: { batch: string; hidden?: boolean }[] }>(await fetch(base));
+      assert.equal(data.batches.length, 4);
+      return data.batches.filter(row => row.hidden).map(row => row.batch).sort();
+    };
+    assert.deepEqual(await hidden(), []);
+    for (const body of [[], {}, { action: 'delete' }, { action: 'hide' }, { action: 'hide', batch: '  ' },
+      { action: 'restore', batch: false }, { action: 'hide', batch: '全部', force: true },
+      { action: 'hide-archived', batch: '全部' }]) {
+      assert.equal((await post(body)).status, 400, JSON.stringify(body));
+    }
+    for (const action of ['hide', 'restore']) {
+      for (const batch of ['缺失', '../x']) assert.equal((await post({ action, batch })).status, 404);
+    }
+    const results = await Promise.all([1, 2].map(async () => {
+      const response = await post({ action: 'hide-archived' });
+      assert.equal(response.status, 200);
+      return readJson<{ batches: string[] }>(response);
+    }));
+    assert.deepEqual(results.flatMap(result => result.batches), [archived]);
+    assert.deepEqual(await hidden(), [archived]);
+    for (const batch of ['混合', '未完成']) {
+      assert.deepEqual(await readJson(await post({ action: 'hide', batch })), { batches: [batch] });
+      assert.deepEqual(await readJson(await post({ action: 'hide', batch })), { batches: [] });
+    }
+    assert.deepEqual(await hidden(), [archived, '混合', '未完成'].sort());
+    assert.deepEqual(await readJson(await post({ action: 'restore', batch: archived })), { batches: [archived] });
+    assert.deepEqual(await readJson(await post({ action: 'restore', batch: archived })), { batches: [] });
+    assert.deepEqual(await hidden(), ['混合', '未完成'].sort());
+  } finally { await app.close(); }
+});
+
+test('下载中心永久删除按编号校验请求、条目状态与来源权限', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'download-remove-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const batch = '旧编号 1.2';
+  const states = ['failed', 'needs_metadata', 'needs_review', 'needs_access', 'retry_later'];
+  for (const [batch_id, statuses] of Object.entries({ [batch]: states, 空: [], 已归档: ['archived', 'failed'],
+    已核验: ['verified'], 已取得: ['downloaded'], 未处理: ['pending'], 未知: ['future'] })) {
+    seed(root, 'batch', { batch_id, counts: { failed: 99 },
+      entries: statuses.map((status, index) => ({ status, item_id: `I${index}` })) });
+  }
+  const app = await createApp({ root, connectPi: false });
+  try {
+    await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    const address = app.server.address();
+    assert.ok(address && typeof address === 'object');
+    const base = `http://127.0.0.1:${address.port}/api/downloads`;
+    const post = (body: unknown, headers: Record<string, string> = {}) => fetch(base + '/remove', {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    });
+    const list = async () => (await readJson<{ batches: Array<{ batch: string; canRemove?: true }> }>(
+      await fetch(base))).batches;
+    for (const body of [null, [], {}, { batch: true }, { batch: ' ' }, { jobId: '' }, { jobId: 3 },
+      { id: batch }, { batch, force: true }, { batch, jobId: 'a' }]) {
+      assert.equal((await post(body)).status, 400, JSON.stringify(body));
+    }
+    assert.equal((await post({ batch }, { origin: 'https://example.test' })).status, 403);
+    assert.equal((await post({ batch }, { 'content-type': 'text/plain' })).status, 415);
+    assert.equal((await post({ batch: '../missing' })).status, 404);
+    assert.equal((await post({ jobId: 'missing' })).status, 404);
+    assert.equal((await fetch(base + '/remove')).status, 404);
+    const rows = await list();
+    assert.deepEqual(rows.filter(row => row.canRemove === true).map(row => row.batch), [batch]);
+    for (const row of rows.filter(row => row.batch !== batch)) {
+      assert.ok(!('canRemove' in row));
+      assert.equal((await post({ batch: row.batch })).status, 409);
+    }
+    const job = await app.jobs._enqueue({ batch }, async () => { throw Error('测试失败'); });
+    await app.jobs.queue;
+    assert.deepEqual(await readJson(await post({ jobId: job.id })), { removed: true });
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/jobs/${job.id}`)).status, 404);
+    assert.deepEqual(await readJson(await post({ batch })), { removed: true });
+    assert.equal((await post({ batch })).status, 404);
+    assert.deepEqual(await list(), rows.filter(row => row.batch !== batch));
+  } finally { await app.close(); }
+});
+
 test('界面状态接口读写 ui.json，并拒绝脏值', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'literature-ui-'));
   await fs.mkdir(path.join(root, '.zhiyue/catalog'), { recursive: true });
