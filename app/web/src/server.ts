@@ -17,8 +17,7 @@ import { resolvePython, runCli } from './lib/python.js';
 import { AssistantService } from './lib/assistants.js';
 import type { ChatEvent, ChatMessage, ChatStatusSnapshot } from './lib/chat.js';
 import { normalizePaperContext } from './lib/chat.js';
-import { THINKING_LEVELS } from './lib/pi.js';
-import type { ThinkingLevel } from './lib/pi.js';
+import { THINKING_LEVELS, type ThinkingLevel, type TurnModelOptions } from '../shared/thinking.js';
 import { previewPaper, previewTextLayer } from './lib/preview.js';
 import { PdfTranslationService } from './lib/pdfTranslation.js';
 import type { PdfTranslationOptions } from './lib/pdfTranslation.js';
@@ -204,13 +203,15 @@ async function handleChatRoutes(
       const label = typeof data.text === 'string' && data.text.trim() ? data.text : '';
       if (!label || label.length > 50000) throw error('请输入以斜杠开头的命令。');
       // 前端在命令请求里一并带来选中文献；丢了它，技能回合就只能看到空列表。
-      json(res, await chats.command(id, label, normalizePaperContext(data)), 202);
+      const { model, thinkingLevel } = data as TurnModelOptions;
+      json(res, await chats.command(id, label, { ...normalizePaperContext(data), model, thinkingLevel }), 202);
       return true;
     }
     if (method === 'POST' && action === 'messages') {
       const data = await readJson(req);
+      const { text, model, thinkingLevel } = data as TurnModelOptions & { text?: string };
       const result = await chats.send(id, {
-        ...data as { text?: string; model?: string },
+        text, model, thinkingLevel,
         ...normalizePaperContext(data),
         attachments: uploads.validUploads(data.attachmentIds || []).map((file) => ({ ...file })),
       });
@@ -469,6 +470,14 @@ async function handleLibraryAndJobRoutes(
   if (method === 'POST' && route === '/api/downloads') {
     const body = await readJson(req);
     json(res, await jobs.startDownload(body as unknown as Parameters<JobManager['startDownload']>[0]), 202);
+    return true;
+  }
+  if (method === 'POST' && route === '/api/downloads/remove') {
+    json(res, await jobs.remove(await readJson(req, 4096)));
+    return true;
+  }
+  if (method === 'POST' && route === '/api/downloads/history') {
+    json(res, await jobs.updateHistory(await readJson(req, 4096)));
     return true;
   }
   if (method === 'POST' && route === '/api/downloads/action') {

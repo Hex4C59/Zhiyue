@@ -1,4 +1,10 @@
 import { renderMath } from './math';
+import type { ThinkingLevel } from '../../shared/thinking';
+import { readFrontPage, type FrontBlock, type FrontGroup, type FrontPage } from './paperFrontPage';
+
+export const thinkingLabels: Record<ThinkingLevel, string> = {
+  off: '关闭', minimal: '极简', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高',
+};
 
 export const esc = (value: unknown): string =>
   String(value ?? '').replace(
@@ -233,6 +239,8 @@ function inline(
       },
     );
   }
+  // 行内的转义星号、引用和公式先换成占位符，再转义其余文本并应用粗细体。
+  input = input.replace(/\\\*/g, () => token('*'));
   input = esc(input)
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
@@ -264,13 +272,12 @@ function renderSafeHtmlTable(raw: string, base: string, resolveAsset?: (raw: str
   return rows.length ? `<div class="table-wrap"><table><tbody>${rows.join('')}</tbody></table></div>` : '';
 }
 
+const LIST_ITEM = /^[ \t]*(?:([-+*]|\\\*)|(\d+)\.)[ \t]+(\S.*)$/;
 const STANDALONE_IMAGE = /^!\[[^\]]*\]\([^\s)]+(?:\s+"[^"]*")?\)$/;
 const CAPTION_LINE =
   /^(?:(?:图|表)\s*(?:[IVXLCDM]+|\d+)(?:[.．:：\s]|$)|(?:Fig\.?|Figure|Table)\s*(?:[IVXLCDM]+|\d+)(?:[.．:：\s]|$)|\([a-z]\)\s+\S.{0,40}$)/;
 const REFERENCES_HEADING = /^#{1,6}\s+(?:(?:\d+\.?|[IVX]+\.?)\s+)?(?:references|bibliography|works\s+cited)\s*$/i;
 const REF_ITEM_LINE = /^\s*(?:(\d+)\.|\[(\d+)\])\s+(.+)$/;
-const HEADER_STOP_LINE = /^(?:\*{0,2})(?:摘要|关键词|abstract|summary|keywords?|index\s+terms?)(?:\*{0,2})[\s.:：—–-]/i;
-const DATE_META_LINE = /^(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|\d{4}-\d{2}-\d{2})$/i;
 
 function indexAuthorYear(body: string, num: number, byAuthorYear: Map<string, number>): void {
   const yearMatch = /\b((?:19|20)\d{2}[a-z]?)\b/.exec(body);
@@ -355,7 +362,64 @@ function extractReferences(lines: string[]): ReferenceIndex {
   return { byNumber, byAuthorYear };
 }
 
-export function markdown(source: unknown, base = '', resolveAsset?: (raw: string) => string): string {
+const authorList = (paper: PaperLike): string[] => Array.isArray(paper.authors)
+  ? paper.authors.map((author) => (typeof author === 'string' ? author : author.name || ''))
+  : typeof paper.authors === 'string' && paper.authors ? [paper.authors] : [];
+
+interface AuthorGroup {
+  byline: string;
+  details: string[];
+}
+
+function renderFrontPage(
+  front: FrontPage,
+  base: string,
+  resolveAsset?: (raw: string) => string,
+): string {
+  const format = (text: string) => inline(text, base, resolveAsset);
+  const contributor = (group: FrontGroup): string => [
+    group.authors ? `<p class="paper-authors">${format(group.authors)}</p>` : '',
+    ...group.affiliations.map((text) => `<p class="paper-meta">${format(text)}</p>`),
+    ...group.contacts.map((text) => `<p class="paper-meta paper-contact">${format(text)}</p>`),
+  ].join('');
+  const parts: string[] = [];
+  let contributors = false;
+  for (const block of front.blocks as FrontBlock[]) {
+    if (block.type === 'group' && !contributors) {
+      contributors = true;
+      parts.push(`<div class="paper-contributors">${front.groups
+        .filter((group) => group.authors || group.affiliations.length || group.contacts.length)
+        .map((group) => `<div class="paper-contributor">${contributor(group)}</div>`).join('')}</div>`);
+    } else if (block.type === 'card' && !contributors) {
+      contributors = true;
+      parts.push(`<div class="paper-contributors paper-cards">${front.cards.map((card) => `<div class="paper-contributor">${
+        contributor({ authors: card.name, affiliations: card.affiliation ? [card.affiliation] : [],
+          contacts: card.contacts })
+      }</div>`).join('')}</div>`);
+    } else if (block.type === 'banner') {
+      parts.push(`<p class="paper-banner">${format(block.text)}</p>`);
+    } else if (block.type === 'media') {
+      parts.push(`<div class="paper-media">${format(block.text)}</div>`);
+    } else if (block.type === 'title') {
+      parts.push(`<h1>${format(block.text)}</h1>`);
+    } else if (block.type === 'note') {
+      const cls = block.date ? 'paper-meta paper-date' : 'paper-meta';
+      parts.push(`<p class="${cls}">${format(block.text)}</p>`);
+    }
+  }
+  return `<header class="paper-header paper-header--${front.layout}">${parts.join('')}</header>`;
+}
+
+interface MarkdownOptions {
+  base?: string;
+  resolveAsset?: (raw: string) => string;
+  translation?: PaperLike;
+}
+
+export function markdown(
+  source: unknown,
+  { base = '', resolveAsset, translation }: MarkdownOptions = {},
+): string {
   const lines = String(source || '')
     .replace(/\r\n?/g, '\n')
     .split('\n');
@@ -367,58 +431,27 @@ export function markdown(source: unknown, base = '', resolveAsset?: (raw: string
   let refSeq = 0;
   let startIndex = 0;
 
-  // 若文首为 H1 论文标题紧跟若干短元信息行（作者、单位、日期），合并为居中排版的 paper-header。
-  while (startIndex < lines.length && !(lines[startIndex] as string).trim()) startIndex++;
-  const firstHeading = startIndex < lines.length ? /^#\s+(.+)$/.exec(lines[startIndex] as string) : null;
-  if (firstHeading) {
-    const metaParagraphs: string[] = [];
-    let scan = startIndex + 1;
-    let current: string[] = [];
-    const plainLen = (value: string): number => value.replace(/<[^>]+>/g, '').replace(/[*_`]/g, '').trim().length;
-    const pushMeta = (): boolean => {
-      if (!current.length) return true;
-      const text = current.join(' ').trim();
-      current = [];
-      if (!text) return true;
-      if (plainLen(text) > 420 || HEADER_STOP_LINE.test(text) || /[\u4e00-\u9fff]{12,}/.test(text)) {
-        return false;
-      }
-      metaParagraphs.push(text);
-      return metaParagraphs.length <= 8;
-    };
-    let endMeta = scan;
-    for (; scan < lines.length; scan++) {
-      const raw = lines[scan] as string;
-      const trimmed = raw.trim();
-      if (!trimmed) {
-        if (!pushMeta()) break;
-        endMeta = scan + 1;
-        continue;
-      }
-      if (
-        /^#{1,6}\s+/.test(trimmed) ||
-        /^(`{3,}|~{3,})/.test(trimmed) ||
-        /^(?:\$\$|\\\[|<table\b|!\[|>|[-+*]\s+|\d+\.\s+)/i.test(trimmed) ||
-        HEADER_STOP_LINE.test(trimmed)
-      ) {
-        if (!pushMeta()) break;
-        endMeta = scan;
-        break;
-      }
-      current.push(trimmed);
-      if (plainLen(current.join(' ')) > 420) break;
-    }
-    if (scan >= lines.length && pushMeta()) endMeta = scan;
-    if (metaParagraphs.length > 0 && metaParagraphs.length <= 8) {
-      const metaHtml = metaParagraphs.map((text, idx) => {
-        const cls = idx === 0
-          ? 'paper-authors'
-          : DATE_META_LINE.test(text) ? 'paper-meta paper-date' : 'paper-meta';
-        return `<p class="${cls}">${inline(text, base, resolveAsset)}</p>`;
-      }).join('');
-      html += `<header class="paper-header"><h1>${inline(firstHeading[1] as string, base, resolveAsset)}</h1>${metaHtml}</header>`;
-      startIndex = endMeta;
-    }
+  const nextContentLine = (from: number): number => {
+    while (from < lines.length && !lines[from]?.trim()) from++;
+    return from;
+  };
+  const listItem = (index: number): RegExpExecArray | null => {
+    const match = LIST_ITEM.exec(lines[index] ?? '');
+    if (match?.[1] !== '\\*') return match;
+    // PDF 译文常把一组项目符号写成 \*。用相邻列表项区分项目符号和正文中的字面星号。
+    if (!translation) return null;
+    if (list === 'ul') return match;
+    const next = lines[nextContentLine(index + 1)] ?? '';
+    return LIST_ITEM.exec(next)?.[1] ? match : null;
+  };
+
+  startIndex = nextContentLine(0);
+  const front = readFrontPage(lines, {
+    authors: translation ? authorList(translation) : [],
+    strict: !translation,
+  });  if (front) {
+    html += renderFrontPage(front, base, resolveAsset);
+    startIndex = front.end;
   }
 
   const nextNonBlankIsRef = (from: number): boolean => {
@@ -599,7 +632,7 @@ export function markdown(source: unknown, base = '', resolveAsset?: (raw: string
       paragraph.push(line);
       continue;
     }
-    const item = /^\s*(?:([-+*])|(\d+)\.)\s+(.+)$/.exec(line);
+    const item = listItem(i);
     if (item) {
       const kind = item[1] ? 'ul' : 'ol';
       const num = item[2] ? Number(item[2]) : null;
@@ -608,12 +641,18 @@ export function markdown(source: unknown, base = '', resolveAsset?: (raw: string
         html += kind === 'ol' && num && num !== 1 ? `<ol start="${num}">` : `<${kind}>`;
         list = kind;
       }
-      html += `<li${num ? ` value="${num}"` : ''}>${inline(item[3] as string, base, resolveAsset, inReferences ? undefined : refs)}</li>`;
+      html += `<li${num ? ` value="${num}"` : ''}>${inline(item[3] as string, base, resolveAsset, refs)}</li>`;
       continue;
     }
     if (!line.trim()) {
-      // 参考文献条目之间常有空行；保持在同一个 <ol class="md-references"> 内，避免编号重置。
-      if (inReferences && list === 'ol' && nextNonBlankIsRef(i)) continue;
+      if (list) {
+        const next = nextContentLine(i + 1);
+        const item = listItem(next);
+        if (item && (item[1] ? 'ul' : 'ol') === list) {
+          i = next - 1;
+          continue;
+        }
+      }
       flush();
       continue;
     }

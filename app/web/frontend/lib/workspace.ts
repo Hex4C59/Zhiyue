@@ -31,6 +31,8 @@ export const statusLabels: Record<string, string> = {
   downloaded: '已下载',
   verified: '已核验',
   needs_access: '待获取权限',
+  needs_metadata: '待补元数据',
+  retry_later: '待重试',
   needs_review: '待人工核对',
   unknown: '状态待核实',
 };
@@ -73,6 +75,7 @@ export function createWorkspace({
     chat: null,
     chats: [],
     context: new Set(),
+    attachCurrentPaper: true,
     attachments: [],
     approvals: new Map(),
     resolvedApprovals: new Set(),
@@ -86,6 +89,7 @@ export function createWorkspace({
     agentSettingsOpen: false,
     focusModelPicker: 0,
     jobs: new Map(),
+    removedDownloadJobIds: new Set(),
     batches: [],
     sending: false,
     noteSaving: '',
@@ -181,7 +185,7 @@ export function createWorkspace({
   const agent = computed<PiAgentStatus>(() => state.status.agents?.pi || {});
   const models = computed<ModelOption[]>(() =>
     (agent.value.models || [])
-      .map((model) => {
+      .map((model): ModelOption | null => {
         if (typeof model === 'string') return { id: model, label: model };
         const id = model.model || model.id || model.name;
         if (!id) return null;
@@ -189,6 +193,7 @@ export function createWorkspace({
           id,
           label: model.displayName || model.display_name || model.name || id,
           isDefault: model.isDefault,
+          thinking: model.thinking,
         };
       })
       .filter((model): model is ModelOption => model !== null));

@@ -129,6 +129,47 @@ test('模型搜索和键盘选择驱动实际发送参数，输入与停止操�
   assert.equal(page.workspace.state.chat.messages.at(-1).status, 'interrupted');
 });
 
+test('输入框按模型列出推理档位，普通消息和文献技能使用提交时的选择', async (t) => {
+  const page = await fixture(t);
+  const { workspace } = page;
+  const select = page.$('#composer-thinking') as HTMLSelectElement;
+  const choose = (level: string) => {
+    select.value = level;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  assert.equal(select.getAttribute('aria-label'), '推理强度');
+  assert.equal(select.selectedOptions[0]?.textContent, '跟随设置（中）');
+  assert.deepEqual([...select.options].map(({ value }) => value), ['', 'off', 'low', 'medium', 'high', 'xhigh']);
+  choose('xhigh');
+  input(page.$('#chat-input'), '用所选强度提问');
+  const sending = workspace.submit();
+  workspace.state.model = 'test/sonnet';
+  await flush();
+  assert.equal(select.disabled, true);
+  assert.deepEqual([...select.options].map(({ value }) => value), ['', 'off']);
+  assert.equal(await sending, true);
+  const message = page.calls.find(({ path, method }) => method === 'POST' && path.endsWith('/messages')).body;
+  assert.equal(message.model, 'test/luna');
+  assert.equal(message.thinkingLevel, 'xhigh');
+  await workspace.interrupt();
+  input(page.$('#chat-input'), '/skill:paper-reading 看看方法');
+  assert.equal(await workspace.submit(), true);
+  const commands = () => page.calls.filter(({ method, path }) => method === 'POST' && path.endsWith('/commands'));
+  assert.equal(commands()[0].body.model, 'test/sonnet');
+  assert.equal(commands()[0].body.thinkingLevel, 'off');
+
+  workspace.state.model = '';
+  await flush();
+  assert.equal(select.disabled, false);
+  assert.equal(select.value, 'xhigh');
+  choose('');
+  workspace.selectPaper('L001');
+  await workspace.runPaperSkill('paper-reading', '核对方法');
+  assert.equal(commands()[1].body.model, 'test/luna');
+  assert.equal(commands()[1].body.thinkingLevel, 'medium');
+  assert.ok(!page.calls.some(({ path }) => path.endsWith('/settings/thinking')));
+});
+
 test('任务进行中也能切换模型，新模型从下一条消息生效', async (t) => {
   const page = await fixture(t);
   page.workspace.state.chat = {
@@ -309,6 +350,63 @@ test('浏览不累计引用，提问仅发送当前文献和手动固定的文�
   assert.deepEqual(submitted?.body.paperIds, ['L002', 'L001']);
   assert.equal(submitted?.body.activePaperId, 'L002');
   assert.equal(page.$('[data-context-remove="L002"]'), null);
+});
+
+test('取消当前文献后命令只引用其余对比文献，重新附上后提问带上阅读页', async (t) => {
+  const page = await fixture(t);
+  const { workspace } = page;
+  const { state } = workspace;
+  workspace.selectPaper('L002');
+  state.context.add('L001');
+  state.context.add('L002');
+  await flush();
+  state.pdfPage = 3;
+  input(page.$('#chat-input'), '/skill:paper-reading 只看对比文献');
+  const toggle = page.$('.question-current button');
+  assert.match(toggle.getAttribute('aria-label'), /取消附上当前文献.*另一个方法/);
+  toggle.focus();
+  click(toggle);
+  await flush();
+  assert.equal(document.activeElement, toggle);
+  assert.equal(toggle.textContent.trim(), '附上当前文献');
+  assert.equal(page.$('.question-current strong'), null);
+  assert.deepEqual([...state.context], ['L001']);
+  assert.equal(state.current, 'L002');
+  assert.equal(state.pdfPage, 3);
+  assert.equal(await workspace.submit(), true);
+  const command = page.calls.find(call => call.method === 'POST' && call.path.endsWith('/commands')).body;
+  assert.deepEqual(command.paperIds, ['L001']);
+  assert.ok(!Object.hasOwn(command, 'activePaperId') && !Object.hasOwn(command, 'pdfPage'));
+
+  click(toggle);
+  await flush();
+  assert.equal(page.$('.question-current strong').textContent, '另一个方法');
+  input(page.$('#chat-input'), '比较当前页');
+  assert.equal(await workspace.submit(), true);
+  const message = page.calls.find(call => call.method === 'POST' && call.path.endsWith('/messages')).body;
+  assert.deepEqual(message.paperIds, ['L002', 'L001']);
+  assert.equal(message.activePaperId, 'L002');
+  assert.equal(message.pdfPage, 3);
+});
+
+test('取消后只发附件时，会话标题和消息上下文均不带当前文献', async (t) => {
+  const page = await fixture(t);
+  const { workspace } = page;
+  workspace.selectPaper('L001');
+  await flush();
+  click(page.$('.question-current button'));
+  workspace.selectPaper('L001');
+  await workspace.uploadFiles([new File(['摘要'], '摘要.txt', { type: 'text/plain' })]);
+  assert.equal(await workspace.submit(), true);
+  const created = page.calls.find(call => call.method === 'POST' && call.path === '/api/chats');
+  assert.deepEqual(created.body, { paperIds: [], title: '附件讨论' });
+  const { body } = page.calls.find(call => call.path.endsWith('/messages') && call.method === 'POST');
+  assert.deepEqual(body.attachmentIds, ['upload-1']);
+  assert.deepEqual(body.paperIds, []);
+  assert.ok(!Object.hasOwn(body, 'activePaperId') && !Object.hasOwn(body, 'pdfPage'));
+  workspace.selectPaper('L002');
+  await flush();
+  assert.equal(page.$('.question-current strong').textContent, '另一个方法');
 });
 
 test('附件上传与删除、Pi 标题与空上下文按 Vue 状态更新', async (t) => {
@@ -530,6 +628,7 @@ test('设置面板显示当前思考强度与压缩阈值，修改后提交接�
     { enabled: true, reserveTokens: 18000, keepRecentTokens: 30000 },
   );
   assert.equal(page.piSettings.thinking.level, 'high');
+  assert.equal(page.$('#composer-thinking').selectedOptions[0].textContent, '跟随设置（高）');
   click(page.$('.settings-check input'));
   await until(() => page.piSettings.compaction.enabled === false);
   const last = page.calls.filter((call) => call.path === '/api/agents/pi/settings/compaction').at(-1);
@@ -715,6 +814,8 @@ test('当前论文的两个按钮调用对应技能，保留输入草稿并等�
   input(page.$('#chat-input'), '保留这条准备发送的问题');
   await flush();
   assert.ok(actions.every((button) => !button.disabled));
+  click(page.$('.question-current button'));
+  await flush();
 
   const commands = () => page.calls.filter((call) => call.path.endsWith('/commands') && call.method === 'POST');
   review.click();
@@ -736,6 +837,7 @@ test('当前论文的两个按钮调用对应技能，保留输入草稿并等�
   }
   assert.equal(commands()[0].path, commands()[1].path);
   assert.deepEqual([...state.context], ['L001']);
+  assert.equal(page.$('.question-current button').textContent.trim(), '附上当前文献');
   assert.equal(state.draft, '保留这条准备发送的问题');
   assert.deepEqual(page.noteDecisions, []);
 });

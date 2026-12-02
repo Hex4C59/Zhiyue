@@ -1,3 +1,4 @@
+import type { ModelThinking } from '../../shared/thinking.js';
 import type { SkillRuntime } from './skills.js';
 import type { Library, LibraryPaper } from './library.js';
 import type { JobManager, JobRecord } from './jobs.js';
@@ -16,6 +17,7 @@ export interface ChatModel {
   model: string;
   displayName: string;
   isDefault?: boolean;
+  thinking?: ModelThinking;
 }
 
 export interface ChatMessage {

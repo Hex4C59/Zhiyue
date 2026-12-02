@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { THINKING_LEVELS, type TurnModelOptions } from '../../shared/thinking.js';
 import { redact } from './store.js';
 import type { ChatSummary } from './chatStore.js';
 import { ChatStore } from './chatStore.js';
@@ -281,12 +282,12 @@ export class ChatService {
    * 执行一条斜杠命令。
    * 本地命令直接生成回执；技能命令展开为技能说明后作为用户回合交给模型。
    */
-  async command(chatId: string, text: string, context: PaperContext = {}):
+  async command(chatId: string, text: string, context: PaperContext & TurnModelOptions = {}):
     Promise<{ kind: 'local' | 'skill'; chatId: string; text: string }> {
     return this.store.withPin(chatId, () => this.runChatCommand(chatId, text, context));
   }
 
-  private async runChatCommand(chatId: string, text: string, context: PaperContext):
+  private async runChatCommand(chatId: string, text: string, context: PaperContext & TurnModelOptions):
     Promise<{ kind: 'local' | 'skill'; chatId: string; text: string }> {
     const chat = this.writableChat(chatId);
     this.assertIdle(chatId);
@@ -339,6 +340,7 @@ export class ChatService {
     const display = parsed.args ? `/${outcome.result.command} ${parsed.args}` : `/${outcome.result.command}`;
     await this.send(chatId, {
       text: display, promptOverride: outcome.result.prompt,
+      model: context.model, thinkingLevel: context.thinkingLevel,
       ...(incoming.paperIds ? { paperIds: incoming.paperIds } : {}),
       ...(incoming.activePaperId ? { activePaperId: incoming.activePaperId } : {}),
       ...(incoming.pdfPage ? { pdfPage: incoming.pdfPage } : {}),
@@ -346,13 +348,11 @@ export class ChatService {
     return { kind: 'skill', chatId, text: outcome.result.text };
   }
 
-  async send(chatId: string, { text = '', paperIds, activePaperId, pdfPage, attachments = [], model, promptOverride }: {
+  async send(chatId: string, {
+    text = '', paperIds, activePaperId, pdfPage, attachments = [], model, thinkingLevel, promptOverride,
+  }: PaperContext & TurnModelOptions & {
     text?: string;
-    paperIds?: string[];
-    activePaperId?: string;
-    pdfPage?: number;
     attachments?: AttachmentInput[];
-    model?: string;
     promptOverride?: string;
   }): Promise<{ accepted: true }> {
     const chat = this.writableChat(chatId);
@@ -360,7 +360,17 @@ export class ChatService {
     if (typeof text !== 'string' || text.length > 50000 || (!text.trim() && !attachments.length)) {
       throw statusError('请输入问题或添加附件。');
     }
-    if (model && !/^[\w./:-]{1,100}$/.test(model)) throw statusError('模型名称不合法。');
+    if (model !== undefined && (typeof model !== 'string' || !model || model.length > 200 || /[\x00-\x1f\x7f]/.test(model))) {
+      throw statusError('模型名称不合法。');
+    }
+    if (thinkingLevel !== undefined) {
+      if (!THINKING_LEVELS.includes(thinkingLevel)) throw statusError('请选择有效的思考强度。');
+      const selected = this.models.find((item) => model ? item.id === model : item.isDefault);
+      if (selected?.thinking && !selected.thinking.available.includes(thinkingLevel)) {
+        throw statusError('所选模型不支持该思考强度。');
+      }
+    }
+    const options = { ...(model && { model }), ...(thinkingLevel && { thinkingLevel }) };
     const incoming = normalizePaperContext({ paperIds, activePaperId, pdfPage });
     const previous = { paperIds: chat.paperIds, title: chat.title, length: chat.messages.length };
     applyPaperContext(chat, incoming);
@@ -389,7 +399,7 @@ export class ChatService {
     this.active.set(chatId, active);
     this.emit({ type: 'message', chatId, message: user });
     this.emit({ type: 'message', chatId, message: assistant });
-    this.store.withPin(chatId, () => this.run(chat, promptOverride ?? text, attachments, model, active, incoming))
+    this.store.withPin(chatId, () => this.run(chat, promptOverride ?? text, attachments, options, active, incoming))
       .catch((error: Error) => {
         if (this.active.get(chatId) === active) this.finish(chatId, 'failed', redact(error.message));
       });
@@ -397,7 +407,7 @@ export class ChatService {
   }
 
   async run(
-    chat: Chat, text: string, attachments: AttachmentInput[], model: string | undefined, active: ActiveTurn,
+    chat: Chat, text: string, attachments: AttachmentInput[], options: TurnModelOptions, active: ActiveTurn,
     context: PaperContext = {},
   ): Promise<void> {
     const current = (): boolean => this.active.get(chat.id) === active && !active.cancelled;
@@ -407,7 +417,8 @@ export class ChatService {
     const thread = chat.threadId
       ? await this.client.request<ThreadResult>('thread/resume', { threadId: chat.threadId, retain: true }, 60000)
       : await this.client.request<ThreadResult>('thread/start', {
-        cwd: this.root, developerInstructions: this.instructions(), dynamicTools, retain: true, ...(model ? { model } : {}),
+        cwd: this.root, developerInstructions: this.instructions(), dynamicTools, retain: true,
+        ...(options.model && { model: options.model }),
       }, 60000);
     try {
       if (!current()) return;
@@ -417,12 +428,12 @@ export class ChatService {
       }
       active.threadId = chat.threadId;
       this.activeByThread.set(chat.threadId, chat.id);
-      await this.startTurn(chat, text, attachments, model, active, context, current);
+      await this.startTurn(chat, text, attachments, options, active, context, current);
     } finally { thread.release?.(); }
   }
 
   private async startTurn(
-    chat: Chat, text: string, attachments: AttachmentInput[], model: string | undefined, active: ActiveTurn,
+    chat: Chat, text: string, attachments: AttachmentInput[], options: TurnModelOptions, active: ActiveTurn,
     context: PaperContext, current: () => boolean,
   ): Promise<void> {
     const selected: Array<Record<string, unknown>> = [];
@@ -474,7 +485,7 @@ export class ChatService {
     if (active.cancelled) return;
     active.turnStarting = true;
     const result = await this.client.request<TurnResult>('turn/start', {
-      threadId: chat.threadId as string, input, ...(model ? { model } : {}),
+      threadId: chat.threadId as string, input, ...options,
     }, 60000);
     if (this.active.get(chat.id) !== active) return;
     active.turnStarting = false;

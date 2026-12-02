@@ -7,6 +7,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PiClient, resolvePi } from '../src/lib/pi.js';
 import type { PiSdk, PiSettings } from '../src/lib/pi.js';
+import type { AssistantSnapshot } from '../src/lib/assistants.js';
 import { AssistantService } from '../src/lib/assistants.js';
 import { createApp } from '../src/server.js';
 import type { ChatEvent } from '../src/lib/chat.js';
@@ -54,6 +55,7 @@ interface MockMemoryManager {
 }
 
 interface MockSessionOptions {
+  model?: MockModel;
   customTools: Array<{
     name: string;
     execute(callId: string, args: Record<string, unknown>, signal: AbortSignal): Promise<MockToolReply>;
@@ -69,6 +71,7 @@ interface MockSession {
   options: MockSessionOptions;
   disposed: number;
   thinkingLevel: string;
+  promptModel?: { model: string; level: string; options: unknown };
   thinkingOptions?: unknown;
   lastPrompt?: { text: string; images?: Array<{ data: string }>; expandPromptTemplates?: boolean };
   compaction?: string;
@@ -175,7 +178,7 @@ function mockSDK(agentDir: string): MockSdk {
       let hold: (() => void) | undefined;
       let listener: ((event: Record<string, unknown>) => void) | undefined;
       const session: MockSession = {
-        model: models[0] as MockModel,
+        model: options.model ?? models.find((model) => model.id === settings.defaultModel) ?? models[0]!,
         options,
         disposed: 0,
         thinkingLevel: 'medium',
@@ -183,7 +186,14 @@ function mockSDK(agentDir: string): MockSdk {
           listener = fn;
           return () => { listener = undefined; };
         },
-        setModel: async () => {},
+        setModel: async (model, modelOptions) => {
+          assert.deepEqual(modelOptions, { persist: false });
+          session.model = model;
+          session.thinkingLevel = model.reasoning
+            ? settings.modelThinkingLevels[`${model.provider}/${model.id}`] ?? settings.defaultThinkingLevel ?? 'medium'
+            : 'off';
+          session.thinkingOptions = undefined;
+        },
         setThinkingLevel: (level, levelOptions) => {
           session.thinkingLevel = level;
           session.thinkingOptions = levelOptions;
@@ -198,6 +208,10 @@ function mockSDK(agentDir: string): MockSdk {
         },
         getAvailableThinkingLevels: () => (session.model.reasoning ? ['off', 'minimal', 'low', 'medium', 'high'] : ['off']),
         prompt: async (text, promptOptions) => {
+          session.promptModel = {
+            model: `${session.model.provider}/${session.model.id}`, level: session.thinkingLevel,
+            options: session.thinkingOptions,
+          };
           fs.appendFileSync(options.sessionManager.getSessionFile(), `${JSON.stringify({ text })}\n`);
           session.lastPrompt = { text, ...promptOptions, images: promptOptions?.images as Array<{ data: string }> | undefined };
           if (text.includes('等待停止')) {
@@ -355,8 +369,11 @@ test('Pi 会话保存于独立目录，重建服务可恢复', async (t) => {
   const saved = JSON.parse(fs.readFileSync(restored.store.fileFor(chat.id), 'utf8')) as ChatRecord;
   assert.equal(saved.chat.id, chat.id);
   assert.equal(path.dirname(restored.store.directory), path.join(dir, 'pi'));
-  await restored.send(chat.id, { text: '继续' });
+  await restored.send(chat.id, { text: '继续', model: 'test/backup-model', thinkingLevel: 'off' });
   await wait(() => lastMessage(restored, chat.id).status === 'completed');
+  assert.deepEqual(sdk.created.at(-1)?.promptModel, {
+    model: 'test/backup-model', level: 'off', options: { persist: false },
+  });
   assert.equal(restored.get(chat.id).messages.length, 4);
   assert.equal(restored.list().length, 1);
 });
@@ -492,7 +509,7 @@ test('Pi /compact 走会话压缩，未载入会话时恢复后压缩', async (t
 });
 
 test('Pi 思考强度按模型能力提供档位，并同步到当前会话', async (t) => {
-  const { chats, pi, sdk } = fixture(t);
+  const { chats, pi, sdk, events } = fixture(t);
   const initial = await chats.settings();
   assert.equal(initial.thinking.default, 'medium');
   assert.equal(initial.thinking.level, 'medium');
@@ -507,6 +524,8 @@ test('Pi 思考强度按模型能力提供档位，并同步到当前会话', as
   const updated = await chats.setThinking('high', 'test/test-model');
   assert.equal(updated.thinking.level, 'high');
   assert.equal(updated.thinking.perModel['test/test-model'], 'high');
+  const status = events.filter((event) => event.type === 'status').at(-1)?.agents as AssistantSnapshot['agents'];
+  assert.equal(status.pi.models.find(({ isDefault }) => isDefault)?.thinking?.level, 'high');
   assert.equal(session.thinkingLevel, 'high');
   assert.equal((session.options.settingsManager.getSettings() as unknown as MockSettings).defaultThinkingLevel, 'high');
   await chats.setDefaultModel('test/backup-model');
@@ -544,7 +563,7 @@ test('Pi 上下文压缩写入全局设置并对已有会话生效', async (t) =
   await pi.close();
 });
 
-test('HTTP 提供 Pi 状态和连接接口', async (t) => {
+async function httpFixture(t: test.TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'literature-pi-http-'));
   fs.writeFileSync(path.join(dir, 'README.md'), '# 测试文献库\n');
   fs.mkdirSync(path.join(dir, '.zhiyue', 'catalog'), { recursive: true });
@@ -561,6 +580,67 @@ test('HTTP 提供 Pi 状态和连接接口', async (t) => {
   const base = `http://127.0.0.1:${port}`;
   const post = async (route: string, data: Record<string, unknown> = {}): Promise<Response> =>
     fetch(base + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+  return { dir, app, piClient, sdk, base, post };
+}
+
+test('HTTP 消息与技能在同一 SDK 回合使用选定的模型和档位，随后恢复默认', async (t) => {
+  const { dir, app, sdk, base, post } = await httpFixture(t);
+  const skillDir = path.join(dir, '.zhiyue', 'skills', 'demo');
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: demo\ndescription: 演示。\n---\n\n# 演示\n');
+  const vertexId = 'projects/literature-research/locations/us-east5/publishers/anthropic/models/claude-sonnet-version@20250514';
+  sdk.models[0]!.id = vertexId;
+  const reasoning = `test/${vertexId}`;
+  assert.equal((await post('/api/agents/pi/settings/model', { model: reasoning })).status, 200);
+  const snapshot = async () => await (await fetch(base + '/api/status')).json() as AssistantSnapshot;
+  const plain = 'test/backup-model';
+  const levels = ['off', 'minimal', 'low', 'medium', 'high'];
+  assert.deepEqual((await snapshot()).models.map((model) => model.thinking), [
+    { level: 'medium', available: levels }, { level: 'off', available: ['off'] },
+  ]);
+  assert.equal((await post('/api/agents/pi/settings/thinking', { level: 'high', model: reasoning })).status, 200);
+  assert.deepEqual((await snapshot()).models[0]?.thinking, { level: 'high', available: levels });
+  const chat = app.chats.create();
+  const send = async (route: 'messages' | 'commands', body: Record<string, unknown>) =>
+    post(`/api/chats/${chat.id}/${route}`, body);
+  for (const route of ['messages', 'commands'] as const) {
+    const text = route === 'messages' ? '开始' : '/skill:demo';
+    for (const invalid of [
+      { model: reasoning, thinkingLevel: 'extreme' }, { model: plain, thinkingLevel: 'low' },
+      { model: 1 }, { model: [reasoning] }, { model: '' }, { model: `${reasoning}\n` }, { model: 'a'.repeat(201) },
+      { model: reasoning, thinkingLevel: null },
+    ]) {
+      assert.equal((await send(route, { text, ...invalid })).status, 400);
+    }
+  }
+  assert.equal(chat.messages.length, 0);
+  assert.equal(sdk.created.length, 0);
+  const run = async (route: 'messages' | 'commands', body: Record<string, unknown>) => {
+    const response = await send(route, body);
+    assert.equal(response.status, 202, await response.text());
+    await wait(() => lastMessage(app.chats, chat.id).status !== 'streaming');
+    assert.equal(lastMessage(app.chats, chat.id).status, 'completed');
+    return sdk.created.at(-1)!;
+  };
+  const turn = await run('messages', { text: '开始', model: reasoning, thinkingLevel: 'low' });
+  assert.deepEqual(turn.promptModel, { model: reasoning, level: 'low', options: { persist: false } });
+  await run('messages', { text: '继续' });
+  assert.equal(turn.promptModel?.level, 'high');
+  await run('messages', { text: '切换模型', model: plain, thinkingLevel: 'off' });
+  assert.deepEqual(turn.promptModel, { model: plain, level: 'off', options: { persist: false } });
+  await run('commands', {
+    text: '/skill:demo 精读', paperIds: ['L001'], model: reasoning, thinkingLevel: 'minimal',
+  });
+  assert.match(turn.lastPrompt!.text, /<skill name="demo"/);
+  assert.deepEqual(chat.paperIds, ['L001']);
+  assert.deepEqual(turn.promptModel, { model: reasoning, level: 'minimal', options: { persist: false } });
+  assert.equal(sdk.settings.defaultModel, vertexId);
+  assert.equal(sdk.settings.defaultThinkingLevel, 'high');
+  assert.deepEqual(sdk.settings.modelThinkingLevels, { [reasoning]: 'high' });
+});
+
+test('HTTP 提供 Pi 状态和连接接口', async (t) => {
+  const { dir, app, piClient, sdk, base, post } = await httpFixture(t);
   const connected = await post('/api/agents/pi/connect');
   assert.equal(connected.status, 200);
   const status = await connected.json() as {

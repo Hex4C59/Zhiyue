@@ -51,6 +51,7 @@ export interface FrontendFixtureOptions {
   uiPatchError?: string;
   pdfTextLines?: Json[];
   pdfTranslation?: Json;
+  downloadApi?: (call: TranslationApiCall) => unknown;
   publicationApi?: (call: TranslationApiCall) => Publication | Promise<Publication>;
   papers?: FixturePaper[];
   chats?: Json[];
@@ -202,8 +203,8 @@ export const click = (element: any): boolean => element.dispatchEvent(new MouseE
 export async function fixture(
   t: test.TestContext,
   {
-    ui = {}, uiPatchError = '', pdfTextLines, pdfTranslation, publicationApi, papers: suppliedPapers, virtualLayout,
-    chats: suppliedChats = [], classificationApi,
+    ui = {}, uiPatchError = '', pdfTextLines, pdfTranslation, publicationApi, downloadApi,
+    papers: suppliedPapers, virtualLayout, chats: suppliedChats = [], classificationApi,
     translations = {
       revision: 0,
       engineAvailable: pdfTranslation?.engineAvailable ?? false,
@@ -248,14 +249,21 @@ export async function fixture(
       starred: false,
     },
   ];
-  const status = {    defaultProvider: 'pi',
+  const defaultThinking = { level: 'medium', available: ['off', 'low', 'medium', 'high', 'xhigh'] };
+  const status = { defaultProvider: 'pi',
     agents: {
       pi: {
         available: true,
         authenticated: true,
         models: [
-          { id: 'test/luna', model: 'test/luna', displayName: 'GPT Luna · test', isDefault: true },
-          { id: 'test/sonnet', model: 'test/sonnet', displayName: 'Claude Sonnet · test' },
+          {
+            id: 'test/luna', model: 'test/luna', displayName: 'GPT Luna · test', isDefault: true,
+            thinking: defaultThinking,
+          },
+          {
+            id: 'test/sonnet', model: 'test/sonnet', displayName: 'Claude Sonnet · test',
+            thinking: { level: 'off', available: ['off'] },
+          },
         ],
       },
     },
@@ -275,12 +283,7 @@ export async function fixture(
         availableModels: 2,
       },
     ],
-    thinking: {
-      level: 'medium',
-      default: 'medium',
-      perModel: {},
-      available: ['off', 'minimal', 'low', 'medium', 'high'],
-    },
+    thinking: { ...defaultThinking, default: defaultThinking.level, perModel: {} as Record<string, string> },
     compaction: { enabled: true, reserveTokens: 20000, keepRecentTokens: 30000 },
     skills: {
       count: 1,
@@ -460,6 +463,7 @@ export async function fixture(
       jobs.set(job.id, job);
       return structuredClone(job);
     }
+    if (downloadApi && (path === '/api/downloads' || path.startsWith('/api/downloads/'))) return downloadApi(call);
     if (path === '/api/downloads') return { jobs: structuredClone([...jobs.values()]), batches: [] };
     if (path === '/api/chats' && options.method === 'POST') {
       const chat = {
@@ -478,7 +482,12 @@ export async function fixture(
       return structuredClone(piSettings);
     }
     if (path === '/api/agents/pi/settings/thinking') {
-      Object.assign(piSettings.thinking, { level: body.level, default: body.level });
+      const model = status.agents.pi.models.find(({ id }) => id === (body.model || piSettings.defaultModel))!;
+      model.thinking.level = body.level;
+      piSettings.thinking.perModel[model.id] = body.level;
+      piSettings.thinking.default = body.level;
+      if (model.id === piSettings.defaultModel) piSettings.thinking.level = body.level;
+      eventSources[0]?.message({ type: 'status', agents: status.agents });
       return structuredClone(piSettings);
     }
     if (path === '/api/agents/pi/settings/compaction') {

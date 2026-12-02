@@ -4,6 +4,7 @@ import os from 'node:os';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { THINKING_LEVELS, type ModelThinking, type ThinkingLevel, type TurnModelOptions } from '../../shared/thinking.js';
 import type { TranslationModel } from './pdfTranslationWorker.js';
 import { statusError } from './errors.js';
 import { redact } from './store.js';
@@ -12,10 +13,6 @@ import type { SkillSettings } from '../../shared/skills.js';
 import type {
   AccountResult, AssistantClient, ChatModel, ModelListResult, ThreadResult, TurnResult,
 } from './chat.js';
-
-export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-
-export const THINKING_LEVELS: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 export interface PiModel {
   id: string;
@@ -217,6 +214,7 @@ interface ToolReply {
 interface Turn {
   id: string;
   cancelled: boolean;
+  temporaryThinking?: boolean;
 }
 
 export interface PiClientOptions {
@@ -234,9 +232,8 @@ export interface CreateSessionParams {
   thinking?: ThinkingLevel;
 }
 
-export interface TurnStartParams {
+export interface TurnStartParams extends TurnModelOptions {
   threadId: string;
-  model?: string;
   input: Array<{ type: string; text?: string; path?: string }>;
 }
 
@@ -452,6 +449,7 @@ export class PiClient extends EventEmitter implements AssistantClient {
           model: `${model.provider}/${model.id}`,
           displayName: `${model.name || model.id} · ${model.provider}`,
           isDefault: model === this.pickModel(),
+          thinking: this.modelThinking(model),
         })),
       } as ModelListResult as R;
     }
@@ -470,9 +468,15 @@ export class PiClient extends EventEmitter implements AssistantClient {
       try {
         await this.createSession({}, id);
         const session = this.sessions.get(id)!;
-        if (turnParams.model) {
+        if (turnParams.model || turnParams.thinkingLevel !== undefined) {
+          // 只指定档位时选当前默认模型；旧会话可能恢复到了另一模型。
           const model = this.pickModel(turnParams.model);
-          if (model) await session.setModel(model, { persist: false });
+          if (!model) throw new Error('没有可用的 Pi 模型。');
+          const level = turnParams.thinkingLevel;
+          if (level !== undefined && !supportedThinkingLevels(model).includes(level)) {
+            throw new Error('所选 Pi 模型不支持该思考强度。');
+          }
+          await session.setModel(model, { persist: false });
         }
         setImmediate(() => { void this.runTurn(turnParams, session, turn).finally(release); });
         return { turn: { id: turn.id } } as TurnResult as R;
@@ -543,7 +547,7 @@ export class PiClient extends EventEmitter implements AssistantClient {
     return {
       defaultModel, providers,
       thinking: {
-        level: this.thinkingLevel(model), available: supportedThinkingLevels(model),
+        ...this.modelThinking(model),
         default: this.settingsManager.getDefaultThinkingLevel() || null,
         perModel: this.settingsManager.getAllModelThinkingLevels(),
       },
@@ -572,6 +576,10 @@ export class PiClient extends EventEmitter implements AssistantClient {
     return this.skills.read(name, file);
   }
 
+  private modelThinking(model?: PiModel): ModelThinking {
+    return { level: this.thinkingLevel(model), available: supportedThinkingLevels(model) };
+  }
+
   /** 当前生效档位：模型档位优先，其次全局默认，再按模型能力收窄。 */
   thinkingLevel(model?: PiModel): ThinkingLevel {
     if (!model) return 'off';
@@ -594,6 +602,8 @@ export class PiClient extends EventEmitter implements AssistantClient {
       this.sessionSettings.get(id)?.applyOverrides({
         defaultThinkingLevel: target, ...(key ? { modelThinkingLevels: { [key]: target } } : {}),
       });
+      // 带临时档位的回合可能还要执行工具再请求模型，由 runTurn 在收尾时应用新设置。
+      if (this.turns.get(id)?.temporaryThinking) continue;
       if (key && model && session.model?.provider === model.provider && session.model?.id === model.id) {
         session.setThinkingLevel(target, { persist: false });
       }
@@ -865,6 +875,10 @@ export class PiClient extends EventEmitter implements AssistantClient {
           session.setActiveToolsByName(session.getActiveToolNames());
           this.skillPromptGeneration.set(session, generation);
         }
+        if (params.thinkingLevel !== undefined) {
+          turn.temporaryThinking = true;
+          session.setThinkingLevel(params.thinkingLevel, { persist: false });
+        }
         await session.prompt(params.input.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('\n'), {
           images, expandPromptTemplates: false,
         });
@@ -873,6 +887,11 @@ export class PiClient extends EventEmitter implements AssistantClient {
       failure = redact((error as Error).message);
     } finally {
       try { unsubscribe?.(); } catch (error) { failure ??= redact((error as Error).message); }
+      // SDK 即使 persist 为 false 也会把档位变化写入会话历史；收尾时恢复最新默认，供旧调用继续使用。
+      if (turn.temporaryThinking) {
+        try { session.setThinkingLevel(this.thinkingLevel(session.model), { persist: false }); }
+        catch (error) { failure ??= redact((error as Error).message); }
+      }
       this.turns.delete(params.threadId);
       notify('turn/completed', {
         turn: {

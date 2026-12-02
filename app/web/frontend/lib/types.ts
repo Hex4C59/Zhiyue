@@ -1,3 +1,4 @@
+import type { ModelThinking } from '../../shared/thinking.js';
 import type { PdfTranslationEvent, PdfTranslationSnapshot } from '../../shared/pdfTranslation.js';
 import type {
   ChatClassifyProposal, ChatClassifyRun, ChatDraftTarget, ChatFolderAction, ChatHistoryState, CommandInfo,
@@ -136,14 +137,22 @@ export interface BatchRecord {
   entries: number;
   counts: Record<string, number>;
   scope_note?: string;
+  hidden?: boolean;
+  canRemove?: boolean;
 }
+
+export type DownloadRemoval = { jobId: string } | { batch: string };
+export type BatchHistoryChange = { action: 'hide' | 'restore'; batch: string } | { action: 'hide-archived' };
 
 export interface PiAgentStatus {
   available?: boolean;
   authenticated?: boolean;
   error?: string | null;
   loading?: boolean;
-  models?: Array<string | { id?: string; model?: string; name?: string; displayName?: string; display_name?: string; isDefault?: boolean }>;
+  models?: Array<string | {
+    id?: string; model?: string; name?: string; displayName?: string; display_name?: string;
+    isDefault?: boolean; thinking?: ModelThinking;
+  }>;
 }
 
 export interface StatusInfo {
@@ -201,6 +210,7 @@ export interface ModelOption {
   id: string;
   label: string;
   isDefault?: boolean;
+  thinking?: ModelThinking;
 }
 
 export interface WorkspaceState {
@@ -223,6 +233,7 @@ export interface WorkspaceState {
   chat: Chat | null;
   chats: Chat[];
   context: Set<string>;
+  attachCurrentPaper: boolean;
   attachments: AttachmentItem[];
   approvals: Map<string, ApprovalRecord>;
   resolvedApprovals: Set<string>;
@@ -236,6 +247,7 @@ export interface WorkspaceState {
   agentSettingsOpen: boolean;
   focusModelPicker: number;
   jobs: Map<string, JobRecord>;
+  removedDownloadJobIds: Set<string>;
   batches: BatchRecord[];
   sending: boolean;
   noteSaving: string;

@@ -5,7 +5,8 @@ import { runCli, resolvePython } from './python.js';
 import { statusError } from './errors.js';
 import type { ChatEvent, ChatModel, ChatServiceOptions, ChatStatusSnapshot } from './chat.js';
 import { PiClient } from './pi.js';
-import type { CompactionPatch, PiSettingsInfo, ThinkingLevel } from './pi.js';
+import type { ThinkingLevel } from '../../shared/thinking.js';
+import type { CompactionPatch, PiSettingsInfo } from './pi.js';
 
 export interface AssistantServiceOptions {
   root: string;
@@ -92,7 +93,9 @@ export class AssistantService extends ChatService {
 
   async setThinking(level: ThinkingLevel, model?: string): Promise<PiSettingsInfo> {
     await this.connect();
-    return this.pi.setThinking(level, model);
+    const settings = await this.pi.setThinking(level, model);
+    await this.connect();
+    return settings;
   }
 
   async setCompaction(values: CompactionPatch): Promise<PiSettingsInfo> {

@@ -1,4 +1,5 @@
-import { markRaw, reactive } from 'vue';
+import { computed, markRaw, reactive } from 'vue';
+import type { ThinkingLevel, TurnModelOptions } from '../../shared/thinking';
 import type { ComputedRef } from 'vue';
 import { endpoint, json, titleOf } from './content';
 import { mergeMessages, messageSnapshot } from './chatMessages';
@@ -61,6 +62,32 @@ export function createWorkspaceChatActions({
 }: ChatActionsDeps) {
   let historyVersion = 0;
   let uploadSequence = 0;
+
+  const composerModel = computed(() => state.model
+    ? models.value.find(({ id }) => id === state.model)
+    : models.value.find(({ isDefault }) => isDefault) ?? models.value[0]);
+  const thinkingOverrides = reactive(new Map<string, ThinkingLevel>());
+  const thinkingChoice = computed<ThinkingLevel | ''>({
+    get() {
+      const model = composerModel.value;
+      const level = model && thinkingOverrides.get(model.id);
+      return level && model?.thinking?.available.includes(level) ? level : '';
+    },
+    set(level) {
+      const model = composerModel.value;
+      if (!model) return;
+      if (!level) thinkingOverrides.delete(model.id);
+      else if (model.thinking?.available.includes(level)) thinkingOverrides.set(model.id, level);
+    },
+  });
+
+  function turnModelOptions(): TurnModelOptions {
+    const model = composerModel.value;
+    if (model?.thinking?.available.length) {
+      return { model: model.id, thinkingLevel: thinkingChoice.value || model.thinking.level };
+    }
+    return state.model ? { model: state.model } : {};
+  }
 
   async function loadStatus(): Promise<void> {
     try {
@@ -126,10 +153,15 @@ export function createWorkspaceChatActions({
     }
   }
 
+  function resetQuestionPapers(): void {
+    state.attachCurrentPaper = true;
+    state.context.clear();
+  }
+
   function newChat(): void {
     if (state.sending) return;
     state.chatEpoch++;
-    state.context.clear();
+    resetQuestionPapers();
     state.chat = null;
     saveUiState({ chatId: null });
     state.focusComposer++;
@@ -179,7 +211,7 @@ export function createWorkspaceChatActions({
           (status) => activeStatuses.includes(status));
       }
       // 历史 paperIds 是以往提问引用过的文献，重新打开时由用户选择本次比较范围。
-      if (state.chat?.id !== id) state.context.clear();
+      if (state.chat?.id !== id) resetQuestionPapers();
       state.chat = chat;
       saveUiState({ chatId: chat.id });
       if (agent.value.available !== true) reconnectAgent();
@@ -206,10 +238,10 @@ export function createWorkspaceChatActions({
     if (state.chat) return state.chat;
     state.creating = true;
     try {
-      const chat = await api<ChatResponse>(
-        '/api/chats',
-        json('POST', { paperIds, title: title.slice(0, 50) || titleOf(currentPaper.value || {}) }),
-      );
+      const paper = currentPaper.value;
+      const fallbackTitle = paper && paperIds.includes(paper.literature_id) ? titleOf(paper) : '附件讨论';
+      const body = { paperIds, title: title.slice(0, 50) || fallbackTitle };
+      const chat = await api<ChatResponse>('/api/chats', json('POST', body));
       state.chat = { ...chat, messages: chat.messages || [] };
       saveUiState({ chatId: chat.id });
       state.chats.unshift(chat);
@@ -238,14 +270,18 @@ export function createWorkspaceChatActions({
         toast(`已选择模型：${option.label}`);
         return;
       }
-      case 'thinking':
+      case 'thinking': {
         if (!args) {
           state.agentSettingsOpen = true;
           return;
         }
-        await api('/api/agents/pi/settings/thinking', json('POST', { level: args, ...(state.model && { model: state.model }) }));
+        const model = composerModel.value?.id;
+        await api('/api/agents/pi/settings/thinking', json('POST', { level: args, ...(model && { model }) }));
+        if (model) thinkingOverrides.delete(model);
+        await loadStatus();
         toast('已更新推理强度');
         return;
+      }
       case 'new':
         newChat();
         return;
@@ -281,12 +317,17 @@ export function createWorkspaceChatActions({
     }
   }
 
-  function questionPaperIds(): string[] {
-    return [...new Set([...(state.current ? [state.current] : []), ...state.context])];
+  function questionContext(
+    paper = state.attachCurrentPaper ? currentPaper.value : undefined,
+    comparisonIds: Iterable<string> = state.context,
+  ) {
+    if (!paper) return { paperIds: [...comparisonIds] };
+    const activePaperId = paper.literature_id;
+    return { paperIds: [...new Set([activePaperId, ...comparisonIds])], activePaperId, pdfPage: state.pdfPage };
   }
 
   /** 界面操作直接执行，Pi 终端命令交给随包 CLI。服务端回执与技能仍走会话接口。 */
-  async function runCommand(text: string, paperIds = questionPaperIds()): Promise<boolean> {
+  async function runCommand(text: string, context = questionContext()): Promise<boolean> {
     if (!canStartTurn.value) return false;
     const [, name = '', rawArgs = ''] = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(text) ?? [];
     const command = state.commands.find((item) => item.name === name);
@@ -313,12 +354,10 @@ export function createWorkspaceChatActions({
       toast('请先打开会话。', true);
       return false;
     }
+    const body = { text, ...context, ...turnModelOptions() };
     state.sending = true;
-    const place = { activePaperId: state.current || undefined, pdfPage: state.pdfPage };
     try {
-      const chat = await ensureChat(text, paperIds);
-      const body: Record<string, unknown> = { text, paperIds, ...place };
-      if (state.model) body.model = state.model;
+      const chat = await ensureChat(text, context.paperIds);
       await api(`/api/chats/${endpoint(chat.id)}/commands`, json('POST', body));
       if (state.draft.trim() === text) state.draft = '';
       await syncChat(chat.id);
@@ -335,7 +374,7 @@ export function createWorkspaceChatActions({
   function runPaperSkill(name: string, instruction: string): Promise<boolean> | false {
     const paper = currentPaper.value;
     if (!paper || !canRunPaperSkill.value) return false;
-    return runCommand(`/skill:${name} ${instruction}`, [paper.literature_id]);
+    return runCommand(`/skill:${name} ${instruction}`, questionContext(paper, []));
   }
 
   async function sendMessage(): Promise<boolean> {
@@ -344,13 +383,11 @@ export function createWorkspaceChatActions({
     }
     const text = state.draft.trim();
     const files = [...state.attachments];
-    const paperIds = questionPaperIds();
-    const place = { activePaperId: state.current || undefined, pdfPage: state.pdfPage };
+    const context = questionContext();
+    const body = { text, ...context, ...turnModelOptions(), attachmentIds: files.map((file) => file.id) };
     state.sending = true;
     try {
-      const chat = await ensureChat(text, paperIds);
-      const body: Record<string, unknown> = { text, paperIds, attachmentIds: files.map((file) => file.id), ...place };
-      if (state.model) body.model = state.model;
+      const chat = await ensureChat(text, context.paperIds);
       await api(`/api/chats/${endpoint(chat.id)}/messages`, json('POST', body));
       if (state.draft.trim() === text) state.draft = '';
       const submitted = new Set(files.map((file) => file.key));
@@ -517,6 +554,8 @@ export function createWorkspaceChatActions({
   }
 
   return {
+    composerModel,
+    thinkingChoice,
     loadStatus,
     reconnectAgent,
     applyChatHistory,

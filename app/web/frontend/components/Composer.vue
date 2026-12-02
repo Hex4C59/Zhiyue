@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { inject, nextTick, onMounted, ref, watch } from 'vue';
-import { endpoint } from '../lib/content';
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue';
+import { endpoint, thinkingLabels } from '../lib/content';
 import Icon from './Icon.vue';
 import ModelPicker from './ModelPicker.vue';
 import CommandMenu from './CommandMenu.vue';
@@ -9,7 +9,8 @@ import type { WorkspaceApi } from '../lib/workspace';
 
 const workspace = inject('workspace') as WorkspaceApi;
 const state = workspace.state;
-const { canSend, generating } = workspace;
+const { canSend, generating, composerModel, thinkingChoice } = workspace;
+const thinking = computed(() => composerModel.value?.thinking);
 const input = ref<HTMLTextAreaElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const form = ref<HTMLFormElement | null>(null);
@@ -117,6 +118,7 @@ async function stop(): Promise<void> {
         <button
           type="button"
           class="attachment-picker"
+          aria-label="添加文件"
           title="选择图片或文件作为本次提问的附件"
           @click="fileInput?.click()"
         >
@@ -124,6 +126,16 @@ async function stop(): Promise<void> {
         </button>
         <input id="file-input" ref="fileInput" type="file" hidden multiple @change="selected" />
         <ModelPicker />
+        <label v-if="thinking?.available.length" class="thinking-picker"
+          :title="thinking.available.length === 1 ? '当前模型仅支持此档位' : '选择下一条消息的推理强度'">
+          <span aria-hidden="true">推理 · {{ thinkingLabels[thinkingChoice || thinking.level] }}</span>
+          <Icon name="chevron" />
+          <select id="composer-thinking" v-model="thinkingChoice" aria-label="推理强度"
+            :disabled="thinking.available.length === 1 || workspace.agent.value.available !== true">
+            <option value="">跟随设置（{{ thinkingLabels[thinking.level] }}）</option>
+            <option v-for="level in thinking.available" :key="level" :value="level">{{ thinkingLabels[level] }}</option>
+          </select>
+        </label>
       </div>
       <button
         v-if="generating"

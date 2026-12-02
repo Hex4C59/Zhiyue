@@ -2,7 +2,8 @@
 import { computed, inject, nextTick, onMounted, ref } from 'vue';
 import type { ManagedSkill, SkillAction, SkillManagementRequest, SkillSettings } from '../../shared/skills';
 import ConfirmDialog from './ConfirmDialog.vue';
-import { json } from '../lib/content';
+import { json, thinkingLabels } from '../lib/content';
+import type { ModelThinking } from '../../shared/thinking';
 import Icon from './Icon.vue';
 import ModelPicker from './ModelPicker.vue';
 import type { WorkspaceApi } from '../lib/workspace';
@@ -22,22 +23,13 @@ interface ProviderInfo {
 interface SettingsInfo {
   defaultModel: string;
   providers: ProviderInfo[];
-  thinking?: { level?: string; available?: string[] };
+  thinking?: ModelThinking;
   compaction?: { enabled?: boolean; reserveTokens?: number; keepRecentTokens?: number };
   skills?: SkillSettings;
 }
 
 const workspace = inject('workspace') as WorkspaceApi;
 const emit = defineEmits<{ close: [] }>();
-const levelLabels: Record<string, string> = {
-  off: '关闭',
-  minimal: '极简',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '很高',
-  max: '最高',
-};
 const dialog = ref<HTMLDialogElement | null>(null);
 const info = ref<SettingsInfo>({ defaultModel: '', providers: [] });
 const providerId = ref('');
@@ -64,7 +56,7 @@ const modelOptions = computed(() => workspace.models.value);
 const defaultModel = computed(() => modelOptions.value.some(({ id }) => id === info.value.defaultModel)
   ? info.value.defaultModel : '');
 const thinkingOptions = computed(() =>
-  (info.value.thinking?.available || []).map((level) => ({ value: level, label: levelLabels[level] || level })),
+  (info.value.thinking?.available || []).map((level) => ({ value: level, label: thinkingLabels[level] })),
 );
 const providers = computed(() => info.value.providers.filter((provider) => provider.supportsApiKey));
 const current = computed(() => providers.value.find((provider) => provider.id === providerId.value) || null);
