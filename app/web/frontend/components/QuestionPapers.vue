@@ -6,7 +6,9 @@ import Icon from './Icon.vue';
 import VirtualList from './VirtualList.vue';
 
 const workspace = inject('workspace') as WorkspaceApi;
-const { state } = workspace;
+const { state, currentPaper } = workspace;
+const currentTitle = computed(() => currentPaper.value ? titleOf(currentPaper.value) : '');
+const toggleLabel = computed(() => `${state.attachCurrentPaper ? '取消附上' : '附上'}当前文献 ${currentTitle.value}`);
 const query = ref('');
 const dialog = ref<HTMLDialogElement>();
 const trigger = ref<HTMLButtonElement>();
@@ -31,6 +33,12 @@ async function close(): Promise<void> {
   await nextTick();
   (trigger.value?.disabled ? document.getElementById('chat-input') : trigger.value)?.focus();
 }
+function toggleCurrentPaper(): void {
+  if (!currentPaper.value) return;
+  // 同一篇也可能已被固定为对比文献，取消时一并移除它。
+  if (state.attachCurrentPaper) state.context.delete(currentPaper.value.literature_id);
+  state.attachCurrentPaper = !state.attachCurrentPaper;
+}
 function pin(id: string): void {
   if (state.context.size >= 5) return;
   state.context.add(id);
@@ -40,8 +48,15 @@ function pin(id: string): void {
 
 <template>
   <div class="question-papers">
-    <div v-if="workspace.currentPaper.value" class="question-current" :title="title(state.current!)">
-      <span>当前文献</span><strong>{{ title(state.current!) }}</strong>
+    <div v-if="currentPaper" class="question-current">
+      <template v-if="state.attachCurrentPaper">
+        <span>当前文献</span><strong :title="currentTitle">{{ currentTitle }}</strong>
+      </template>
+      <button type="button" :class="state.attachCurrentPaper ? 'icon-button compact' : 'paper-add'"
+        :title="toggleLabel" :aria-label="toggleLabel" @click="toggleCurrentPaper">
+        <Icon :name="state.attachCurrentPaper ? 'close' : 'plus'" />
+        <template v-if="!state.attachCurrentPaper">附上当前文献</template>
+      </button>
     </div>
     <div v-if="state.context.size" class="chat-context" aria-label="固定的对比文献">
       <span v-for="id in state.context" :key="id" class="comparison-chip" :title="title(id)">
@@ -50,8 +65,8 @@ function pin(id: string): void {
           @click="state.context.delete(id)"><Icon name="close" /></button>
       </span>
     </div>
-    <button v-if="state.papers.length" ref="trigger" class="comparison-add" type="button" aria-haspopup="dialog"
-      :disabled="state.context.size >= 5" @click="open">
+    <button v-if="state.papers.length" ref="trigger" class="paper-add comparison-add" type="button"
+      aria-haspopup="dialog" :disabled="state.context.size >= 5" @click="open">
       <Icon name="plus" />{{ state.context.size >= 5 ? '已固定 5 篇对比文献' : '添加对比文献' }}
     </button>
     <dialog v-if="opened" ref="dialog" class="comparison-dialog" aria-labelledby="comparison-title"

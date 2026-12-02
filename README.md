@@ -53,6 +53,8 @@ npm run doctor
 
 桌面安装包自带官方 Pi SDK（`@earendil-works/pi-coding-agent`）。在助手面板的“模型与密钥”中填写 API 密钥并选择默认模型，也可在终端运行 `pi` 完成账号登录。模型与登录配置读取本机 `~/.pi/agent`（可用 `PI_CODING_AGENT_DIR` 指定）。未配置时文献浏览与下载不受影响。
 
+提问时，点输入框下方的模型名选择模型，再点旁边的「推理」选择强度。列表只显示该模型支持的档位。
+
 ### 启用中文精读翻译（可选）
 
 用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 准备独立的 MinerU（4.x）运行环境并预下载本地模型。源码版和安装版共用此位置；`ZHIYUE_MINERU_CMD` 可指定已安装的 `mineru-kit` 可执行文件。应用只调用 `mineru-kit parse` 做本机离线解析，不使用依赖后台服务、默认走 mineru.net 远程解析的 `mineru` 命令。
