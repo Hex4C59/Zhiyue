@@ -24,7 +24,10 @@ app/
 │  ├─ public/index.html   Vue 挂载入口
 │  ├─ public/css/         样式
 │  └─ test/               本地服务与界面测试
-├─ downloader/            下载、核验、归档、来源记录与测试
+├─ downloader/            文献工具命令行与测试
+│  ├─ acquisition/        批次、下载渠道、传输与 PDF 核验
+│  ├─ library/            书目、归档、分类、技能与分享
+│  └─ storage/            SQLite、文献库写锁与离线迁移
 ├─ templates/             文献库初始 AGENTS.md、README.md 与默认技能
 └─ desktop/               Tauri 2 桌面外壳（Rust 窗口、托盘与本地服务进程）
    ├─ src-tauri/          Rust 程序、图标、NSIS 配置和生成的运行资源

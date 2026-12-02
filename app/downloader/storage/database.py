@@ -5,6 +5,8 @@ from pathlib import Path
 import sqlite3
 import stat
 
+from .locking import library_lock
+
 VERSION = 1
 SCHEMA = '''
 CREATE TABLE migration_sources(path TEXT PRIMARY KEY, sha256 TEXT NOT NULL, backup TEXT NOT NULL);
@@ -90,7 +92,6 @@ def transaction(root, connection=None, *, locked=False, migrating=False):
     if connection is not None:
         yield connection
         return
-    from categories import library_lock
     target = database_path(root)
     target.parent.mkdir(parents=True, exist_ok=True)
     with nullcontext() if locked else library_lock(root):

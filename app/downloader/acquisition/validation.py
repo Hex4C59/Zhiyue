@@ -1,16 +1,16 @@
-"""PDF identity, all-page parsing and honest render/review status."""
+"""核验 PDF 的文献身份、逐页解析结果和首页末页渲染状态。"""
 from __future__ import annotations
 import io,logging,os,re,shutil,subprocess
 from difflib import SequenceMatcher
 from pathlib import Path
-from common import *
+from common import DEFAULT_CONFIG, DOWNLOADER_DIR, norm, normalize_doi, now, sha256
 
 def poppler():
  explicit=os.environ.get('PDFTOPPM','')
  if explicit and Path(explicit).is_file():return str(Path(explicit))
  found=shutil.which('pdftoppm') or shutil.which('pdftoppm.exe')
  if found:return found
- candidate=Path(__file__).resolve().parents[2]/'tools/poppler/Library/bin/pdftoppm.exe'
+ candidate=DOWNLOADER_DIR.parents[1]/'tools/poppler/Library/bin/pdftoppm.exe'
  return str(candidate) if candidate.is_file() else None
 
 def first_author_tokens(authors):

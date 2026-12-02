@@ -222,8 +222,10 @@ const requiredFiles = [
   'app/web/dist/app.js',
   'app/web/public/index.html',
   'app/downloader/run.py',
-  'app/downloader/library_db.py',
-  'app/downloader/library_records.py',
+  'app/downloader/acquisition/workflow.py',
+  'app/downloader/library/catalog.py',
+  'app/downloader/storage/database.py',
+  'app/downloader/storage/records.py',
   'app/downloader/migrate_library.py',
   'app/web/python/library_store.py',
   'app/web/python/translation_history.py',
@@ -240,19 +242,17 @@ for (const relative of requiredFiles) {
   if (!info?.isFile()) throw new Error('桌面资源缺少文件：' + relative);
 }
 
-// 用随包解释器真正跑一次下载器入口：便携 Python 的 _pth 接管 sys.path，
-// 脚本目录不会自动加入，这一步能拦住“模板可导入但安装版缺模块”的回归。
-{
-  // 帮助文本含中文：Windows 默认控制台编码（cp1252/gbk）下 Python 会报 charmap 编码错误，
-  // 用 -X utf8 与 PYTHONIOENCODING 固定输出编码后再执行。
+// 随包 Python 按 _pth 查找模块，用交付目录里的脚本验证两个命令行入口。
+for (const script of ['run.py', 'migrate_library.py']) {
+  // Windows 默认控制台编码因地区而异，帮助文本统一使用 UTF-8。
   const result = spawnSync(
     path.join(PYTHON_OUT, 'python.exe'),
-    ['-X', 'utf8', path.join(OUT, 'app/downloader/run.py'), '--help'],
+    ['-X', 'utf8', path.join(OUT, 'app/downloader', script), '--help'],
     { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } },
   );
   if (result.status !== 0) {
     const detail = (result.stderr || result.error?.message || '').trim().split(/\r?\n/).slice(-6).join('\n');
-    throw new Error(`随包 Python 无法启动下载器入口（exit=${result.status ?? 'unknown'}）：\n${detail}`);
+    throw new Error(`随包 Python 无法启动 ${script}（exit=${result.status ?? 'unknown'}）：\n${detail}`);
   }
 }
 

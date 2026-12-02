@@ -12,6 +12,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from scripts import repair_translations as repair
+from storage import database
 
 
 def pdf(label):
@@ -47,7 +48,7 @@ class RepairTests(unittest.TestCase):
         self.root.mkdir()
         rows, files = [], {}
         self.newer = self.root / repair.BASE / 'L025' / ('b' * 64)
-        with repair.library_db.transaction(self.root) as db:
+        with database.transaction(self.root) as db:
             repair.history.ensure_omitted(db)
             db.execute('CREATE TABLE translation_progress(paperId TEXT,generation TEXT,block TEXT)')
             for position, paper in enumerate(('L003', 'L025')):
@@ -84,7 +85,7 @@ class RepairTests(unittest.TestCase):
         self.v = self.versions[0]
 
     def sql(self, statement):
-        with repair.library_db.reader(self.root) as db:
+        with database.reader(self.root) as db:
             return list(map(tuple, db.execute(statement)))
 
     def stamps(self, directory):
@@ -187,7 +188,7 @@ class RepairTests(unittest.TestCase):
                 def changed(*args, **kwargs):
                     result = prepare(*args, **kwargs)
                     if change == 'path':
-                        with repair.library_db.transaction(self.root) as db:
+                        with database.transaction(self.root) as db:
                             db.execute('UPDATE catalog_papers SET file=? WHERE id=?', ('papers/replaced.pdf', v.paper))
                     else:
                         file = self.root / v.source if change == 'source' else v.final / 'zh.pdf'
@@ -199,7 +200,7 @@ class RepairTests(unittest.TestCase):
                 self.assertFalse(v.backup.exists())
                 self.assertFalse((v.final / 'zh.md').exists())
                 if change == 'path':
-                    with repair.library_db.transaction(self.root) as db:
+                    with database.transaction(self.root) as db:
                         db.execute('UPDATE catalog_papers SET file=? WHERE id=?', (v.source, v.paper))
                 else:
                     file = self.root / v.source if change == 'source' else v.final / 'zh.pdf'
@@ -207,7 +208,7 @@ class RepairTests(unittest.TestCase):
 
     def test_已删除历史只清诊断_异常新版和损坏备份不覆盖(self):
         v = self.v
-        with repair.library_db.transaction(self.root) as db:
+        with database.transaction(self.root) as db:
             db.execute('INSERT INTO translation_omitted_results VALUES(?,?)', (v.paper, v.key))
         self.assertEqual(repair.repair_version(v)['history'], 'omitted')
         self.assertEqual(self.sql("SELECT count(*) FROM translation_jobs WHERE status='completed'"), [(0,)])

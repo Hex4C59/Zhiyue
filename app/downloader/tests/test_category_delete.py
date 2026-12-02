@@ -12,9 +12,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import CliError, meta, save, sha256
-import categories
-import library_db, library_records
-import library
+from library import categories, catalog as library
+from storage import database as library_db, records as library_records
 
 
 class CategoryDeleteTests(unittest.TestCase):

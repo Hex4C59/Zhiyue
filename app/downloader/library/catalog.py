@@ -1,10 +1,11 @@
-"""Read legacy archive layouts without rewriting source records."""
+"""从文献库索引与来源记录建立书目、版本和文件摘要。"""
 from __future__ import annotations
 import json,re,urllib.parse
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from arxiv_identity import arxiv_identity
+from storage import database, records
+from .metadata import arxiv_identity
 from common import load,save,atomic_text,csv_text,normalize_doi,sha256,rel,within,now,safe_url,meta
 
 LINK=re.compile(r'\[([^\]]*)\]\((?:<([^>]+)>|([^\n]*?))\)')
@@ -142,25 +143,22 @@ def build(root,hash_files=True,write=True,*,archive_digests=None,locked=False):
 
 
 def publish(root,result,*,locked=False):
- import library_db,library_records
- with library_db.transaction(root,locked=locked) as db:
-  library_records.catalog_save(db,result)
+ with database.transaction(root,locked=locked) as db:
+  records.catalog_save(db,result)
   db.execute('INSERT OR REPLACE INTO catalog_source VALUES (1,?)',((Path(root)/'README.md').stat().st_mtime_ns,))
  fields=['literature_id','title','authors','year','doi','venue','format','version','document_type','file','source_record','pages','sha256']
  atomic_text(meta(root)/'catalog/文献总目录.csv',csv_text(result['records'],fields),True)
 
 
 def stored(root):
- import library_db,library_records
- if not library_db.database_path(root).exists():return {}
- with library_db.reader(root) as db:return library_records.catalog_read(db) or {}
+ if not database.database_path(root).exists():return {}
+ with database.reader(root) as db:return records.catalog_read(db) or {}
 
 
 def read(root):
- import library_db,library_records
- if library_db.database_path(root).is_file():
-  with library_db.reader(root) as db:
+ if database.database_path(root).is_file():
+  with database.reader(root) as db:
    row=db.execute('SELECT mtime FROM catalog_source WHERE id=1').fetchone()
-   if row and row[0]==(Path(root)/'README.md').stat().st_mtime_ns:return library_records.catalog_read(db)
+   if row and row[0]==(Path(root)/'README.md').stat().st_mtime_ns:return records.catalog_read(db)
  return build(root,write=False)
 def matches(catalog,doi):return [r for r in catalog['records'] if doi and r['doi']==normalize_doi(doi)]

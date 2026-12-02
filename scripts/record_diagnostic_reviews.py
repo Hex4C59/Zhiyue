@@ -8,12 +8,12 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / 'app/downloader'), str(REPO / 'app/web/python')]
-import batches
+from acquisition import batches
+from common import load, lock, sha256
+from storage import database
+from storage.locking import library_lock
 import diagnostic_reviews as reviews
 from diagnostics_store import task_entries
-import library_db
-from categories import library_lock
-from common import load, lock, sha256
 
 
 def publish(root, batch, source, dest, originals, db):
@@ -41,9 +41,9 @@ def run(work):
     base = load(work / 'baseline.json')
     root = Path(base['root']).resolve()
     backup = work / 'original'
-    if sha256(library_db.database_path(backup)) != base['files']['.zhiyue/data/library.sqlite']:
+    if sha256(database.database_path(backup)) != base['files']['.zhiyue/data/library.sqlite']:
         raise ValueError('数据库备份摘要不匹配')
-    with library_db.reader(backup) as db:
+    with database.reader(backup) as db:
         original = {e['id']: reviews.fault_fingerprint(db, e) for e in task_entries(db)}
     for batch in ('20261201_web_f08861af', '20261201_web_bcda507d', '20261201_web_e1ee420e'):
         exports = []
@@ -75,7 +75,7 @@ def run(work):
                     changed = True
             if changed:
                 batches.write(root, directory, state, locked=True)
-            with library_db.transaction(root, locked=True) as db:
+            with database.transaction(root, locked=True) as db:
                 for source, dest, jobs in exports:
                     publish(root, batch, source, dest, jobs, db)
             print(batch, sum(len(x[2]) for x in exports))

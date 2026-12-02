@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from categories import library_lock
 from common import CliError
-from skill_management import manage
+from library.skills import manage
+from storage.locking import library_lock
 
 
 class SkillManagementTests(unittest.TestCase):

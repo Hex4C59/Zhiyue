@@ -1,7 +1,6 @@
-"""在库写锁内管理分类、改名与删除，并导出文献移动入口。"""
+"""在库写锁内管理分类、改名与删除。"""
 from __future__ import annotations
 
-import contextlib
 import datetime
 import errno
 import json
@@ -12,10 +11,11 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-from common import CliError, LockTimeout, atomic_text, csv_text, load, lock, meta, now, rel, save, sha256, within
-import library as library_index
+from acquisition import batches
+from common import CliError, atomic_text, load, meta, now, rel, save, sha256, within
+from storage.locking import library_lock
+from . import catalog as library_index
 
-LOCK_TIMEOUT = 20
 RENAME_TIMEOUT = 5
 MAX_TEXT = 4_000_000
 TEXT_SUFFIXES = {'.md', '.csv', '.tsv', '.txt', '.json'}
@@ -25,15 +25,6 @@ JOURNAL_PARTS = ('data', 'repairs', 'rename')
 PAPER_ID = re.compile(r'L[0-9]+')
 INVALID = re.compile(r'[\\/:*?"<>|%\x00-\x1f\x7f]')
 RESERVED = re.compile(r'^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$', re.I)
-
-
-@contextlib.contextmanager
-def library_lock(root, timeout=LOCK_TIMEOUT):
-    try:
-        with lock(meta(root) / 'library.write.lock', timeout=timeout):
-            yield
-    except LockTimeout as exc:
-        raise CliError(str(exc), 5) from exc
 
 
 def display_name(folder):
@@ -227,7 +218,6 @@ def _collect_candidates(root, old):
 
 
 def _update_ledgers(root, old, new):
-    import batches
     for batch in batches.ids(root):
         directory, state = batches.read(root, batch)
         value = state.get('category')
@@ -326,7 +316,6 @@ def _rebuild_catalog(root):
 
 def _batch_references(root, relative):
     """Return batch ids whose category is this folder, a child, or a parent."""
-    import batches
     refs = []
     for batch in batches.ids(root):
         _, state = batches.read(root, batch)
@@ -511,7 +500,3 @@ def repair_renames(root):
             path.unlink(missing_ok=True)
             summary.append({'journal': rel(root, path), 'action': 'repaired'})
     return summary
-
-
-# 文献移动与事务恢复拆至 moves.py；此处重导出以保持 CLI 与测试调用入口稳定。
-from moves import MAX_MOVE_ITEMS, MOVE_JOURNAL_PARTS, move_paper, move_papers, repair_moves  # noqa: E402,F401

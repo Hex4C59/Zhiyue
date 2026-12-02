@@ -42,7 +42,7 @@ Python入口为`run.py`，默认以本工具所在项目为根目录，和当前
 
 ## 分类改名、锁与修复
 
-分类改名由 `categories.py` 在库写锁 `.zhiyue/library.write.lock` 下执行。归档、catalog 和改名共用该锁；批次命令先取批次锁，再取库写锁。改名取锁最多等待 5 秒，归档取锁最多等待 20 秒；取不到锁返回“其他任务正在写入”。改名本身按文件量耗时，大库的顶层改名可能持续十余秒。锁文件已从旧的 `.zhiyue/catalog/.write.lock` 迁移；升级后请重启正在运行的桌面端和 CLI，避免新旧进程使用不同锁同时写入。
+分类改名由 `library/categories.py` 在库写锁 `.zhiyue/library.write.lock` 下执行。归档、catalog 和改名共用该锁；批次命令先取批次锁，再取库写锁。改名取锁最多等待 5 秒，归档取锁最多等待 20 秒；取不到锁返回“其他任务正在写入”。改名本身按文件量耗时，大库的顶层改名可能持续十余秒。锁文件已从旧的 `.zhiyue/catalog/.write.lock` 迁移；升级后请重启正在运行的桌面端和 CLI，避免新旧进程使用不同锁同时写入。
 
 改名顺序为“移动目录 → 重写 README → 重写 `papers/`、`notes/`、`synthesis/`、`outputs/` 的路径 → 更新批次台账和归档事务 → 重建索引”。开始时写 `.zhiyue/data/repairs/rename/*.json`，成功后删除。中断后运行：
 
@@ -98,16 +98,15 @@ $env:ELSEVIER_API_KEY = [System.Net.NetworkCredential]::new('', $downloadKey).Pa
 
 ## 维护代码
 
-- `common.py`：路径边界、原子写入、锁、归一化与脱敏。
-- `library.py`：兼容旧来源格式并生成全库索引。
-- `batches.py`：输入解析、批次状态与历史关联。
-- `transport.py`：有限重试、显式重定向、TLS与主机范围内认证。
-- `providers/`：Crossref/公开链接/可选Unpaywall、Elsevier、现有IEEE入口。
-- `validation.py`：PDF身份、解析与渲染，区分人工目视状态。
-- `workflow.py`：查重、断点续跑、手动或目录收集。
-- `archiving.py`：编号、版本、归档、事务恢复与索引更新。
-- `categories.py`：分类目录校验、改名事务、引用/台账同步和修复。
-- `sharing.py`：可复用的分组打包和ZIP合辑。
+[run.py](run.py) 负责解析命令和派发操作，[migrate_library.py](migrate_library.py) 提供 SQLite 迁移命令。两个入口都以 `app/downloader` 为 Python 模块根目录。
+
+| 功能包 | 职责与主要文件 |
+| --- | --- |
+| [acquisition/](acquisition/) | `batches.py` 管理清单和批次，`workflow.py` 编排查重、续跑和收集，`validation.py` 核验 PDF。`transport.py` 处理请求，具体渠道放在 `providers/`。 |
+| [library/](library/) | `catalog.py` 建立全库索引，`metadata.py` 处理 arXiv 身份和 Crossref 出版信息。`archiving.py` 分配编号并归档，`categories.py` 和 `moves.py` 管理分类及文献移动，`skills.py` 管理库内技能，`sharing.py` 生成分享包。 |
+| [storage/](storage/) | `database.py` 管理 SQLite 连接、表结构及事务，`records.py` 读写业务记录，`locking.py` 提供库写锁，`migration.py` 执行离线迁移。 |
+
+跨包共用的路径校验、原子写入、文件锁和字段归一化位于 [common.py](common.py)。
 
 ```powershell
 npm run test:downloads

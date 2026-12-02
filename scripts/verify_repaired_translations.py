@@ -8,6 +8,7 @@ from urllib.parse import urlencode, urlsplit
 
 from scripts import repair_translations as repair
 import diagnostics_store
+from storage import database
 
 
 def get(conn, route):
@@ -40,8 +41,8 @@ def http_version(conn, paper, key, result, hashes):
 def database_read(versions):
     root = versions[0].root
     rows = {}
-    with repair.library_db.reader(root) as db:
-        repair.library_db.check(db)
+    with database.reader(root) as db:
+        database.check(db)
         for v in versions:
             pair = f'{v.paper}/{v.key}'
             jobs = [dict(row) for row in db.execute("SELECT * FROM translation_jobs WHERE paperId=? AND key=? "

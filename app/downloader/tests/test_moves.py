@@ -3,9 +3,10 @@ import json,os,subprocess,sys,tempfile,unittest,urllib.parse
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from common import *
-import batches, library_db, library_records
-import categories,library,moves
+from common import CliError, save
+from acquisition import batches
+from library import catalog as library, moves
+from storage import database as library_db
 
 PDF='papers/08_SER/01_资源/paper.pdf'
 SOURCE='papers/08_SER/01_资源/paper.来源.json'
@@ -106,7 +107,7 @@ class MoveTests(unittest.TestCase):
   self.assertFalse(self.journals())
 
  def test_move_moves_versions_and_sidecars_and_rewrites_every_reference(self):
-  result=categories.move_paper(self.root,'l001',TARGET)
+  result=moves.move_paper(self.root,'l001',TARGET)
   self.assertFalse(result['unchanged'])
   self.assertEqual({move['to'] for move in result['moved']},{f'{TARGET}/paper.pdf',f'{TARGET}/paper.来源.json',
                    f'{TARGET}/paper_v2.pdf',f'{TARGET}/paper_v2.来源.json'})
@@ -137,7 +138,7 @@ class MoveTests(unittest.TestCase):
  def test_move_rejects_same_name_in_target_without_changes(self):
   self.put(f'{TARGET}/paper.pdf','%PDF-1.4\nexisting')
   before=self.read('README.md')
-  with self.assertRaises(CliError) as caught:categories.move_paper(self.root,'L001',TARGET)
+  with self.assertRaises(CliError) as caught:moves.move_paper(self.root,'L001',TARGET)
   self.assertEqual(caught.exception.exit_code,4)
   self.assertIn('paper.pdf',str(caught.exception))
   self.assertTrue((self.root/PDF).is_file())
@@ -145,15 +146,15 @@ class MoveTests(unittest.TestCase):
   self.assertFalse((self.root/f'{TARGET}/paper.来源.json').exists())
 
  def test_move_requires_known_literature_and_existing_category(self):
-  with self.assertRaises(CliError) as caught:categories.move_paper(self.root,'L999',TARGET)
+  with self.assertRaises(CliError) as caught:moves.move_paper(self.root,'L999',TARGET)
   self.assertEqual(caught.exception.exit_code,2)
-  with self.assertRaises(CliError) as caught:categories.move_paper(self.root,'L001','papers/10_不存在')
+  with self.assertRaises(CliError) as caught:moves.move_paper(self.root,'L001','papers/10_不存在')
   self.assertEqual(caught.exception.exit_code,4)
   self.assertTrue((self.root/PDF).is_file())
 
  def test_move_inside_same_category_is_a_noop(self):
   before=self.read('README.md')
-  result=categories.move_paper(self.root,'L001','papers/08_SER/01_资源')
+  result=moves.move_paper(self.root,'L001','papers/08_SER/01_资源')
   self.assertTrue(result['unchanged'])
   self.assertEqual(result['moved'],[])
   self.assertEqual(self.read('README.md'),before)
@@ -161,14 +162,14 @@ class MoveTests(unittest.TestCase):
 
  def test_repair_moves_resumes_reference_rewrite_after_files_moved(self):
   with patch.object(moves,'_rewrite_move_references',side_effect=RuntimeError('引用写入失败')):
-   with self.assertRaises(CliError) as caught:categories.move_paper(self.root,'L001',TARGET)
+   with self.assertRaises(CliError) as caught:moves.move_paper(self.root,'L001',TARGET)
   self.assertEqual(caught.exception.exit_code,1)
   self.assertIn('修复记录',str(caught.exception))
   self.assertTrue((self.root/f'{TARGET}/paper.pdf').is_file())
   self.assertIn(PDF,self.read('README.md'))
   journals=list((self.root/'.zhiyue/tmp/paper_moves').glob('*.json'))
   self.assertEqual(len(journals),1)
-  summary=categories.repair_moves(self.root)
+  summary=moves.repair_moves(self.root)
   self.assertEqual(summary[0]['action'],'repaired')
   self.assertIn(f'{TARGET}/paper.pdf',self.read('README.md'))
   self.assertEqual(list((self.root/'.zhiyue/tmp/paper_moves').glob('*.json')),[])
@@ -179,7 +180,7 @@ class MoveTests(unittest.TestCase):
   save(journal,{'schema_version':1,'stage':'moved','literature_id':'L001','old_dir':'papers/08_SER/01_资源','new_dir':TARGET,
                 'moves':[{'from':PDF,'to':f'{TARGET}/paper.pdf','sha256':'c'*64}],'files':[]})
   self.put(f'{TARGET}/paper.pdf','%PDF-1.4\nconflicting')
-  summary=categories.repair_moves(self.root)
+  summary=moves.repair_moves(self.root)
   self.assertEqual(summary[0]['action'],'conflict')
   self.assertTrue(journal.is_file())
 
@@ -213,7 +214,7 @@ class MoveTests(unittest.TestCase):
   save(self.root/receipt_path,receipt)
   request=self.request((' l001 ',target1),('L002',target2),('L001',target1))
   with patch.object(library,'build',wraps=library.build) as build:
-   result=categories.move_papers(self.root,request)
+   result=moves.move_papers(self.root,request)
    build.assert_called_once_with(self.root.resolve(),False,write=False)
   self.assertEqual(result,{'items':[
    {'paperId':'L001','category':target1,'status':'moved','otherLocations':[outside,outside_source]},
@@ -246,7 +247,7 @@ class MoveTests(unittest.TestCase):
   self.add_paper('L004','papers/10_来源/occupied.pdf')
   self.add_paper('L005','papers/10_来源/deleted.pdf')
   self.put(f'{TARGET}/occupied.pdf','已有文件')
-  result=categories.move_papers(self.root,self.request(
+  result=moves.move_papers(self.root,self.request(
    ('L001','papers/08_SER/01_资源'),('L002',TARGET),('L003',TARGET),('L004',TARGET),
    ('L005','papers/99_已删除'),('L999',TARGET)))
   items=result['items']
@@ -260,7 +261,7 @@ class MoveTests(unittest.TestCase):
  def test_batch_blocks_all_contenders_and_refuses_paths_another_move_would_vacate(self):
   pdfs=['papers/10_甲/paper.pdf','papers/11_乙/paper.pdf','papers/12_丙/paper.pdf']
   for index,pdf in enumerate(pdfs,2):self.add_paper(f'L00{index}',pdf)
-  result=categories.move_papers(self.root,self.request(
+  result=moves.move_papers(self.root,self.request(
    ('L001',TARGET),('L002',TARGET),('L003','papers/12_丙'),('L004','papers/10_甲'),
    ('L002',TARGET)))
   self.assertEqual([item['status'] for item in result['items']],['blocked']*4)
@@ -272,7 +273,7 @@ class MoveTests(unittest.TestCase):
  def test_batch_blocks_source_claimed_by_another_paper_even_when_not_requested(self):
   self.put('README.md',self.read('README.md')+f'| L002 | 2024 | Alice | [同一文件](<{PDF}>) | 待读 | 无 |\n')
   library.build(self.root,False)
-  result=categories.move_papers(self.root,self.request(('L001',TARGET)))
+  result=moves.move_papers(self.root,self.request(('L001',TARGET)))
   self.assertEqual(result['items'][0]['status'],'blocked')
   self.assertIn('多个文献编号',result['items'][0]['error'])
   self.assertTrue((self.root/PDF).is_file())
@@ -281,7 +282,7 @@ class MoveTests(unittest.TestCase):
   for request in ([],{},[None],self.request(('X001',TARGET)),self.request(('L001','papers/../越界')),
                   self.request(('L001',TARGET),(' l001 ','papers/08_SER')),self.request(('L001',TARGET))*1001):
    with self.subTest(request=str(request)[:120]),self.assertRaises(CliError):
-    categories.move_papers(self.root,request)
+    moves.move_papers(self.root,request)
   self.assertTrue((self.root/PDF).is_file())
   self.assertEqual(self.journals(),[])
 
@@ -294,7 +295,7 @@ class MoveTests(unittest.TestCase):
    if source.parent.name=='10_来源':raise KeyboardInterrupt
    rename(source,target)
   with patch.object(moves,'_rename_file_no_replace',side_effect=fail_after_first_paper):
-   with self.assertRaises(KeyboardInterrupt):categories.move_papers(self.root,request)
+   with self.assertRaises(KeyboardInterrupt):moves.move_papers(self.root,request)
   self.assertEqual(len(self.journals()),1)
   return pdf2,target2
 
@@ -302,18 +303,18 @@ class MoveTests(unittest.TestCase):
   pdf2,target2=self.interrupt_batch()
   self.assertTrue((self.root/pdf2).is_file())
   self.assertIn(PDF,self.read('README.md'))
-  self.assertEqual([item['action'] for item in categories.repair_moves(self.root)],['repaired'])
+  self.assertEqual([item['action'] for item in moves.repair_moves(self.root)],['repaired'])
   self.assertTrue((self.root/f'{target2}/second.pdf').is_file())
   self.assertFalse((self.root/pdf2).exists())
   self.assertEqual([item['file'] for item in self.catalog()['records']],
                    [f'{TARGET}/paper.pdf',f'{target2}/second.pdf'])
-  self.assertEqual(categories.repair_moves(self.root),[])
+  self.assertEqual(moves.repair_moves(self.root),[])
 
  def test_repair_verifies_the_whole_batch_before_moving_remaining_files(self):
   pdf2,target2=self.interrupt_batch()
   self.put(pdf2,'意外修改的源文件')
   before=self.journals()[0].read_bytes()
-  result=categories.repair_moves(self.root)[0]
+  result=moves.repair_moves(self.root)[0]
   self.assertEqual(result['action'],'conflict')
   self.assertIn('哈希不匹配',result['error'])
   self.assertEqual(self.read(pdf2),'意外修改的源文件')
@@ -326,7 +327,7 @@ class MoveTests(unittest.TestCase):
    if source.name=='paper_v2.pdf':target.write_bytes(b'new target')
    rename(source,target)
   with patch.object(moves,'_rename_file_no_replace',side_effect=create_conflict):
-   result=categories.move_papers(self.root,self.request(('L001',TARGET)))
+   result=moves.move_papers(self.root,self.request(('L001',TARGET)))
   self.assertEqual(result['items'][0]['status'],'failed')
   self.assertEqual((self.root/TARGET/'paper_v2.pdf').read_bytes(),b'new target')
   for path in (PDF,SOURCE,PDF_V2,SOURCE_V2):self.assertTrue((self.root/path).is_file())
@@ -340,11 +341,11 @@ class MoveTests(unittest.TestCase):
    if source.name=='paper_v2.pdf' or source==rollback_source:raise OSError('模拟移动失败')
    rename(source,target)
   with patch.object(moves,'_rename_file_no_replace',side_effect=fail_move_and_first_rollback):
-   result=categories.move_papers(self.root,self.request(('L001',TARGET)))
+   result=moves.move_papers(self.root,self.request(('L001',TARGET)))
   self.assertEqual(result['items'][0]['status'],'failed')
   self.assertIn('回滚',result['items'][0]['error'])
   self.assertEqual(self.journals(),[self.root/result['repair']])
-  self.assertEqual(categories.repair_moves(self.root)[0]['action'],'repaired')
+  self.assertEqual(moves.repair_moves(self.root)[0]['action'],'repaired')
   self.assertTrue((self.root/TARGET/'paper_v2.pdf').is_file())
 
  def test_repair_accepts_sidecars_already_rewritten_before_failure(self):
@@ -352,15 +353,15 @@ class MoveTests(unittest.TestCase):
   target1=f'{TARGET}/papers/11_来源';target2='papers/12_第二目标'
   for target in (target1,target2):(self.root/target).mkdir(parents=True)
   with patch.object(moves,'_update_ledger_files',side_effect=OSError('模拟台账写入失败')):
-   result=categories.move_papers(self.root,self.request(('L001',target1),('L002',target2)))
+   result=moves.move_papers(self.root,self.request(('L001',target1),('L002',target2)))
   self.assertEqual([item['status'] for item in result['items']],['failed','failed'])
   self.assertTrue((self.root/result['repair']).is_file())
   final=f'{target1}/paper.pdf'
   self.assertEqual(json.loads(self.read(f'{target1}/paper.来源.json'))['当前路径'],final)
-  self.assertEqual(categories.repair_moves(self.root)[0]['action'],'repaired')
+  self.assertEqual(moves.repair_moves(self.root)[0]['action'],'repaired')
   self.assertEqual(json.loads(self.read(f'{target1}/paper.来源.json'))['当前路径'],final)
   self.assertEqual(self.catalog()['records'][0]['file'],final)
-  self.assertEqual(categories.repair_moves(self.root),[])
+  self.assertEqual(moves.repair_moves(self.root),[])
 
  def test_台账失败后的普通重试仍须显式修复(self):
   self.assert_retry_requires_repair('_update_ledger_files')
@@ -372,7 +373,7 @@ class MoveTests(unittest.TestCase):
   pdf2='papers/10_来源/second.pdf';self.add_paper('L002',pdf2)
   request=self.request(('L001',TARGET))
   with patch.object(moves,failing_step,side_effect=OSError('模拟写入失败')):
-   first=categories.move_papers(self.root,request)
+   first=moves.move_papers(self.root,request)
   self.assertEqual(first['items'][0]['status'],'failed')
   journal=self.root/first['repair'];before=journal.read_bytes()
   self.assertEqual(json.loads(before)['paper_ids'],['L001'])
@@ -382,7 +383,7 @@ class MoveTests(unittest.TestCase):
   # 即使原文已在目标，未修复事务也不能被 unchanged 掩盖；同批其他项不得改索引。
   for retry in (request,self.request(('L001',TARGET),('L002',TARGET))):
    with patch.object(library,'read',side_effect=AssertionError('不应继续普通预检')):
-    result=categories.move_papers(self.root,retry)
+    result=moves.move_papers(self.root,retry)
    self.assertEqual(result['repair'],first['repair'])
    self.assertEqual(result['items'][0]['status'],'failed')
    self.assertIn('修复',result['items'][0]['error'])
@@ -392,11 +393,11 @@ class MoveTests(unittest.TestCase):
    self.assertTrue((self.root/pdf2).is_file())
    self.assertFalse((self.root/TARGET/'second.pdf').exists())
   with self.assertRaisesRegex(CliError,'未完成的移动事务'):
-   categories.move_paper(self.root,'L001',TARGET)
+   moves.move_paper(self.root,'L001',TARGET)
   self.assertEqual(journal.read_bytes(),before)
-  self.assertEqual(categories.repair_moves(self.root)[0]['action'],'repaired')
+  self.assertEqual(moves.repair_moves(self.root)[0]['action'],'repaired')
   self.assertFalse(journal.exists())
-  result=categories.move_papers(self.root,self.request(('L001',TARGET),('L002',TARGET)))
+  result=moves.move_papers(self.root,self.request(('L001',TARGET),('L002',TARGET)))
   self.assertEqual([item['status'] for item in result['items']],['unchanged','moved'])
   self.assertNotIn('repair',result)
   ledger=batches.read(self.root,'b1')[1]
@@ -405,17 +406,17 @@ class MoveTests(unittest.TestCase):
 
  def test_普通批量请求识别单篇移动事务并忽略已完成事务(self):
   with patch.object(moves,'_update_ledger_files',side_effect=OSError('模拟台账写入失败')):
-   with self.assertRaises(CliError):categories.move_paper(self.root,'L001',TARGET)
+   with self.assertRaises(CliError):moves.move_paper(self.root,'L001',TARGET)
   journal=self.journals()[0];before=journal.read_bytes()
   self.assertEqual(json.loads(before)['literature_id'],'L001')
-  result=categories.move_papers(self.root,self.request(('L001',TARGET)))
+  result=moves.move_papers(self.root,self.request(('L001',TARGET)))
   self.assertEqual(result['items'][0]['status'],'failed')
   self.assertEqual(self.root/result['repair'],journal)
   self.assertEqual(journal.read_bytes(),before)
   # 模拟已提交完成、只剩 journal 清理的事务；普通请求不负责清理。
   completed=json.loads(before);completed['stage']='done';save(journal,completed)
   done=journal.read_bytes()
-  result=categories.move_papers(self.root,self.request(('L001',TARGET)))
+  result=moves.move_papers(self.root,self.request(('L001',TARGET)))
   self.assertEqual(result['items'][0]['status'],'unchanged')
   self.assertNotIn('repair',result)
   self.assertEqual(journal.read_bytes(),done)

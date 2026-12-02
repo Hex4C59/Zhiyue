@@ -4,13 +4,13 @@ import os
 import re
 import subprocess
 
-from common import atomic_text, csv_text, load, now, rel, save, sha256
-from providers.public import candidate_url
+from common import DOWNLOADER_DIR, atomic_text, csv_text, load, now, rel, save, sha256
+from .public import candidate_url
 
 
 def launcher_path():
     configured = os.environ.get('LITERATURE_INSTSCI')
-    path = Path(configured) if configured else Path(__file__).resolve().parents[3] / 'tools/启动InstSci.ps1'
+    path = Path(configured) if configured else DOWNLOADER_DIR.parents[1] / 'tools/启动InstSci.ps1'
     if path.is_absolute() and path.suffix.lower() == '.ps1' and path.is_file():
         return path.resolve()
     return None

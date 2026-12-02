@@ -1,11 +1,12 @@
 from __future__ import annotations
-import os,subprocess,sys,tempfile,unittest,urllib.parse
+import json,os,subprocess,sys,tempfile,unittest,urllib.parse
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from common import *
-import batches, library_db, library_records
-import categories,library
+from common import CliError, meta, now, rel, save, sha256
+from acquisition import batches
+from library import archiving, categories, catalog as library
+from library.archiving import archive
 
 README='''# 索引
 
@@ -25,7 +26,6 @@ class CategoryTests(unittest.TestCase):
   self.put('notes/L001_笔记.md',f'原文：{PDF}\n')
   self.put('outputs/汇报.md',f'见 {PDF}\n')
   self.save_batch({'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[]})
-  import library
   library.build(self.root,False)
  def save_batch(self,state):
   directory=batches.batch_dir(self.root,state['batch_id']);directory.mkdir(parents=True,exist_ok=True)
@@ -139,7 +139,6 @@ class CategoryTests(unittest.TestCase):
   self.assertEqual(list(journal_dir.glob('*.json')),[])
 
  def test_archive_requires_an_existing_category(self):
-  from archiving import archive
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes(b'%PDF-1.4\nsynthetic archive')
   digest=sha256(incoming)
   state={'schema_version':1,'batch_id':'b1','category':'papers/不存在','entries':[{'item_id':'I0001','seq':1,'doi':'10.5555/test','title':'Paper','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','status':'verified','file':rel(self.root,incoming),'sha256':digest,'pages':1,'validation':{'all_pages_parsed':True,'identity_verified':True,'first_last_rendered':True,'sha256':digest},'events':[]}]}
@@ -154,7 +153,6 @@ class CategoryTests(unittest.TestCase):
   self.assertIn(ledger['entries'][0]['literature_id'],self.read('README.md'))
 
  def test_archive_resumes_from_a_prepared_receipt(self):
-  from archiving import archive
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes(b'%PDF-1.4 resume archive')
   digest=sha256(incoming);record={'literature_id':'L002','title':'Paper','doi':'10.5555/test','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','file':'papers/08_SER/2024_Alice_Paper_待核实.pdf','source_record':'papers/08_SER/2024_Alice_Paper_待核实.来源.json','sha256':digest,'pages':1,'format':'PDF','file_exists':True,'indexed_in_readme':True,'versions':[]}
   dest=self.root/record['file']
@@ -171,7 +169,6 @@ class CategoryTests(unittest.TestCase):
   self.assertEqual(receipt['state'],'committed')
 
  def test_archive_commit_waits_for_the_batch_ledger(self):
-  import archiving
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes(b'%PDF-1.4 commit ordering')
   digest=sha256(incoming)
   state={'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[{'item_id':'I0001','seq':1,'doi':'10.5555/test','title':'Paper','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','status':'verified','file':rel(self.root,incoming),'sha256':digest,'pages':1,'validation':{'all_pages_parsed':True,'identity_verified':True,'first_last_rendered':True,'sha256':digest},'events':[]}]}
@@ -194,7 +191,6 @@ class CategoryTests(unittest.TestCase):
   self.assertTrue(any(r['literature_id']=='L002' for r in self.catalog()['records']))
 
  def test_archive_rewrites_batch_views_before_commit(self):
-  import archiving
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes(b'%PDF-1.4 view repair')
   digest=sha256(incoming)
   state={'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[{'item_id':'I0001','seq':1,'doi':'10.5555/test','title':'Paper','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','status':'verified','file':rel(self.root,incoming),'sha256':digest,'pages':1,'validation':{'all_pages_parsed':True,'identity_verified':True,'first_last_rendered':True,'sha256':digest},'events':[]}]}
@@ -208,7 +204,6 @@ class CategoryTests(unittest.TestCase):
   self.assertIn('archived',(self.root/'.zhiyue/batches/b1/下载结果.md').read_text('utf-8'))
 
  def test_prepared_receipt_reserves_its_literature_id(self):
-  from archiving import archive
   backup=self.root/'.zhiyue/tmp/b2/archive_backups';backup.mkdir(parents=True,exist_ok=True)
   save(backup/'I0001_归档事务.json',{'at':now(),'state':'prepared','record':{'literature_id':'L002'}})
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes(b'%PDF-1.4 reserved id')
@@ -221,7 +216,6 @@ class CategoryTests(unittest.TestCase):
   self.assertEqual(json.loads((backup/'I0001_归档事务.json').read_text('utf-8'))['state'],'prepared')
 
  def test_existing_bytes_without_source_record_stop(self):
-  from archiving import archive
   (self.root/SOURCE).unlink()
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes((self.root/PDF).read_bytes())
   digest=sha256(incoming)
@@ -232,7 +226,6 @@ class CategoryTests(unittest.TestCase):
   self.assertEqual(ledger['entries'][0]['status'],'verified')
 
  def test_repair_rebuilds_catalog_after_commit(self):
-  from archiving import archive
   incoming=self.root/'.zhiyue/tmp/b1/incoming.pdf';incoming.parent.mkdir(parents=True,exist_ok=True);incoming.write_bytes(b'%PDF-1.4 catalog repair')
   digest=sha256(incoming)
   state={'schema_version':1,'batch_id':'b1','category':'papers/08_SER','entries':[{'item_id':'I0001','seq':1,'doi':'10.5555/test','title':'Paper','authors':['Alice'],'year':'2024','venue':'Test','version':'待核实','document_type':'full_article','status':'verified','file':rel(self.root,incoming),'sha256':digest,'pages':1,'validation':{'all_pages_parsed':True,'identity_verified':True,'first_last_rendered':True,'sha256':digest},'events':[]}]}

@@ -1,7 +1,26 @@
-"""从 Crossref 的出版登记生成可离线使用的引文快照。"""
+"""提取 arXiv 预印本身份，并从 Crossref 出版登记生成引文快照。"""
+import re
 from difflib import SequenceMatcher
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 from common import norm, normalize_doi, now
+
+
+IDENTIFIER = re.compile(r'(\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7})(v[1-9]\d*)?', re.I)
+
+
+def arxiv_identity(value):
+    value = str(value or '').strip().lower()
+    if value.startswith(('http://', 'https://')):
+        url = urlsplit(value)
+        if url.netloc in ('arxiv.org', 'www.arxiv.org', 'export.arxiv.org'):
+            match = re.fullmatch(r'/(?:abs|pdf)/(.+?)(?:\.pdf)?/?', url.path)
+            value = match[1] if match else ''
+        elif url.netloc in ('doi.org', 'dx.doi.org'):
+            value = url.path.lstrip('/')
+        else:
+            return '', ''
+    match = IDENTIFIER.fullmatch(value.removeprefix('arxiv:').removeprefix('10.48550/arxiv.'))
+    return (match[1], match[2] or '') if match else ('', '')
 
 
 def publication_from_work(work):

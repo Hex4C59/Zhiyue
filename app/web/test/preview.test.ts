@@ -49,7 +49,7 @@ function repoRoot(): string {
 
 const project = path.join(repoRoot(), 'app');
 const python = resolvePython();
-// 夹具复用项目内的 Poppler 回退路径；与 app/downloader/validation.py 的查找顺序一致。
+// 夹具复用下载器的 Poppler 定位逻辑。
 const bundledPoppler = path.join(repoRoot(), 'tools/poppler/Library/bin/pdftoppm.exe');
 if (!process.env.PDFTOPPM && fs.existsSync(bundledPoppler)) process.env.PDFTOPPM = bundledPoppler;
 
@@ -57,17 +57,18 @@ test('real Poppler preview deduplicates concurrent requests, caches pages and va
   const root = await mkdtemp(path.join(os.tmpdir(), 'literature-preview-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const downloader = path.join(root, 'fixture-downloader');
-  await mkdir(downloader, { recursive: true });
+  await mkdir(path.join(downloader, 'acquisition'), { recursive: true });
   await mkdir(path.join(root, 'papers'), { recursive: true });
-  // Reuse the project's real Poppler locator and dependencies, in an isolated fixture.
-  for (const name of ['validation.py', 'common.py']) {
+  for (const name of ['common.py', 'acquisition/__init__.py', 'acquisition/validation.py']) {
     await copyFile(path.join(project, 'downloader', name), path.join(downloader, name));
   }
   const file = path.join(root, 'papers', 'two-pages.pdf');
   await promisify(execFile)(python, ['-c', 'from pypdf import PdfWriter; import sys; w=PdfWriter(); w.add_blank_page(width=300,height=400); w.add_blank_page(width=400,height=300); w.write(sys.argv[1])', file], { windowsHide: true, timeout: 10000 });
   const original = await readFile(file);
-  // Count actual renderer invocations while retaining real Python/Poppler behavior.
-  await writeFile(path.join(downloader, 'validation.py'),
+  // 子进程导入模块时写入计数，断言同一页的并发预览只渲染一次。
+  const validation = path.join(downloader, 'acquisition/validation.py');
+  const calls = validation + '.calls';
+  await writeFile(validation,
     '\nwith open(__file__ + ".calls", "a") as counter: counter.write("render\\n")\n', { flag: 'a' });
   const previousDownloader = process.env.LITERATURE_DOWNLOADER;
   process.env.LITERATURE_DOWNLOADER = downloader;
@@ -77,8 +78,7 @@ test('real Poppler preview deduplicates concurrent requests, caches pages and va
   });
   const results = await Promise.all(Array.from({ length: 5 }, () => previewPaper({ root, python, file, page: 1 })));
   assert.ok(results.every(r => r.file === results[0].file && r.totalPages === 2 && r.page === 1));
-  assert.deepEqual((await readFile(path.join(downloader, 'validation.py.calls'), 'utf8')).trim().split(/\r?\n/),
-    ['render']);
+  assert.deepEqual((await readFile(calls, 'utf8')).trim().split(/\r?\n/), ['render']);
   assert.match(results[0].file, /\.zhiyue[/\\]cache[/\\]pdf-preview[/\\][a-f0-9]{64}[/\\]page\.png$/);
   const png = await readFile(results[0].file);
   assert.equal(Math.max(png.readUInt32BE(16), png.readUInt32BE(20)), 1600);
@@ -99,8 +99,7 @@ test('real Poppler preview deduplicates concurrent requests, caches pages and va
   assert.equal(Math.max(largePng.readUInt32BE(16), largePng.readUInt32BE(20)), 3200);
   assert.deepEqual(large.textLayer, results[0].textLayer);
   assert.equal(await readFile(meta, 'utf8'), originalMeta);
-  assert.deepEqual((await readFile(path.join(downloader, 'validation.py.calls'), 'utf8')).trim().split(/\r?\n/),
-    ['render', 'render']);
+  assert.deepEqual((await readFile(calls, 'utf8')).trim().split(/\r?\n/), ['render', 'render']);
   assert.deepEqual(await previewPaper({ root, python: path.join(root, 'missing-python'), file, scale: 3200 }), large);
   const second = await previewPaper({ root, python, file, page: 2 });
   assert.notEqual(second.file, results[0].file); assert.equal(second.page, 2);

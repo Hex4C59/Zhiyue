@@ -3,14 +3,15 @@ import json
 from pathlib import Path
 import shutil
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import lock
-import library_db as database
-import library_records as records
-from migrate_library import backup, convert, inventory
+from storage import database, records
+from storage.migration import backup, convert, inventory
 
 
 class LibraryMigrationTests(unittest.TestCase):

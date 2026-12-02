@@ -1,11 +1,13 @@
-"""Archive under a global lock; preserve original bytes and existing versions."""
+"""在库写锁内分配文献编号、归档原文并恢复未完成的事务。"""
 from __future__ import annotations
 import os,re,shutil,uuid
 from pathlib import Path
-from common import *
-import batches,library
-from categories import library_lock,require_category
-from workflow import selected
+from common import atomic_text, configuration, load, meta, now, rel, save, sha256, slug, within
+from acquisition import batches
+from acquisition.workflow import selected
+from storage.locking import library_lock
+from . import catalog as library
+from .categories import require_category
 
 
 def append_index(root,record,new_id=True):

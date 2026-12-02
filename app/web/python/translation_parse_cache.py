@@ -9,7 +9,7 @@ import sys
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'downloader'))
-from categories import library_lock
+from storage.locking import library_lock
 
 LIMIT = 2 * 1024**3
 MEMBER = re.compile(r'source\.md|images/[a-zA-Z0-9._-]{1,180}\.(?:png|jpg|jpeg|gif|webp)', re.I)

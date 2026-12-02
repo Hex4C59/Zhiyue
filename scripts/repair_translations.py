@@ -16,10 +16,10 @@ from PIL import Image
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / 'app/downloader'), str(REPO / 'app/web/python'), str(REPO)]
-import library_db
-import translation_history as history
-from categories import library_lock
 from common import lock, now, save, sha256
+from storage import database
+from storage.locking import library_lock
+import translation_history as history
 
 BASE = Path('.zhiyue/data/translations')
 BASELINE = REPO / '.tmpwork/repair-nine/baseline.json'
@@ -118,7 +118,7 @@ def load_versions(baseline):
     rows = {(row['paperId'], row['key']): row for row in data['translations']}
     require(len(data['translations']) == len(TARGETS) and rows.keys() == set(TARGETS), '基线与四个指定版本不符')
     versions = []
-    with library_db.reader(root) as db:
+    with database.reader(root) as db:
         for paper, key in TARGETS:
             row = rows[paper, key]
             source = primary(db, paper)
@@ -227,7 +227,7 @@ def repair_version(version):
     hashes, _ = prepare(version, directory, writing=before != 'published')
     mkdir(version.backup.parent)
     require(version.root.stat().st_dev == version.work.stat().st_dev, '原子发布要求文献库与备份在同一卷')
-    with library_lock(version.root), library_db.transaction(version.root, locked=True) as db:
+    with library_lock(version.root), database.transaction(version.root, locked=True) as db:
         check_source(db, version)
         current = state(version)
         require(current == before, f'{version.key} 准备期间发布状态发生变化')
@@ -248,7 +248,7 @@ def repair_version(version):
 def inventory(versions):
     root = versions[0].root
     others = {}
-    with library_db.reader(root) as db:
+    with database.reader(root) as db:
         counts = dict(db.execute('SELECT status,count(*) FROM translation_jobs GROUP BY status'))
         has_omitted = db.execute("SELECT 1 FROM sqlite_master WHERE name='translation_omitted_results'").fetchone()
         omitted = set()

@@ -284,9 +284,9 @@ test('安装布局首次启动自动创建文献库，并能离线导入一篇�
   // 先核对随包技能清单，再逐项比对首次启动复制的文件和模板。
   const skillTemplates = await fsp.readdir(path.join(runtimeDir, 'app/templates/skills'), { withFileTypes: true });
   const skillNames = skillTemplates.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
-  assert.deepEqual(
-    skillNames.sort(), ['paper-experiments', 'paper-reading', 'paper-translation'], '随包技能应与预设清单一致',
-  );
+  const sourceSkills = await fsp.readdir(path.join(repoRootPath, 'app/templates/skills'), { withFileTypes: true });
+  const expectedSkills = sourceSkills.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  assert.deepEqual(skillNames.sort(), expectedSkills.sort(), '随包技能应与源码模板目录一致');
   for (const name of skillNames) {
     assert.deepEqual(
       await fsp.readFile(path.join(library, '.zhiyue/skills', name, 'SKILL.md')),

@@ -2,7 +2,7 @@
 import re
 from datetime import datetime, timezone
 
-import library_db as database
+from storage import database
 from common import normalize_doi
 
 SOURCES = ('openalex', 'crossref', 'manual', 'pdf', 'ocr')

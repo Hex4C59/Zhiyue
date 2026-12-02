@@ -217,7 +217,7 @@ def parse_pdf(args):
 def publish(args):
     # 发布仅持有短时库写锁；解析、模型翻译和文件组装已完成。
     sys.path.insert(0, str(args.downloader))
-    from categories import library_lock
+    from storage.locking import library_lock
 
     root = args.root.resolve(strict=True)
     staging = args.work / 'result'
@@ -227,9 +227,9 @@ def publish(args):
     check_path(root, staging, directory=True)
     check_path(root, staging / 'zh.md')
     check_path(root, staging / 'result.json')
-    import library_db
+    from storage import database
     with library_lock(root, timeout=5):
-        with library_db.reader(root) as db:
+        with database.reader(root) as db:
             primary = db.execute('SELECT file FROM catalog_papers WHERE id=?', (args.paper,)).fetchone()
         if not primary or not primary[0] or root / primary[0] != args.source:
             raise ParseError('翻译期间主文件已变更，请重新翻译。')

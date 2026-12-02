@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'downloader'))
-import library_db
+from storage import database
 
 FIELDS = ('id', 'paperId', 'model', 'batchId', 'key', 'status', 'percent', 'stage',
           'createdAt', 'updatedAt', 'reason', 'error')
@@ -192,7 +192,7 @@ def recover(db, root):
 
 def execute(root, action, payload):
     root = root.resolve(strict=True)
-    with library_db.transaction(root) as db:
+    with database.transaction(root) as db:
         if action in ('load', 'deleteBatch', 'deleteJob'):
             ensure_omitted(db)
         if action == 'deleteJob':

@@ -8,7 +8,7 @@ import re
 from datetime import datetime, timezone
 
 from xml.etree import ElementTree
-from arxiv_identity import arxiv_identity
+from library.metadata import arxiv_identity
 from common import normalize_doi
 
 VERDICTS = ('included', 'excluded', 'uncertain')

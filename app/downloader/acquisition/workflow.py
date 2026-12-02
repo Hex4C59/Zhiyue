@@ -1,13 +1,16 @@
-"""Resumable orchestration; persist after every item and every network request."""
+"""批次下载与续跑，逐条核验和收集已取得的文献。"""
 from __future__ import annotations
 import datetime,re,shutil
 from pathlib import Path
-from common import *
-import batches,library
-from publication import lookup_entry
-from transport import Transport
-from validation import verify
-from providers import public,elsevier
+from urllib.parse import urlsplit
+
+from common import atomic_text, configuration, meta, norm, normalize_doi, now, rel, safe_url, save, sha256, within
+from library import catalog as library_index
+from library.metadata import lookup_entry
+from . import batches
+from .providers import elsevier, public
+from .transport import Transport
+from .validation import verify
 
 DONE={'archived','verified'}
 def selected(state,item=None):
@@ -47,7 +50,7 @@ def prepare_publications(root, directory, state, item=None):
 
 
 def local_reuse(root,e,catalog,require_published=False):
- found=library.matches(catalog,e.get('doi'))
+ found=library_index.matches(catalog,e.get('doi'))
  if e.get('literature_id'):found=[r for r in found if r['literature_id']==e['literature_id']]
  if len(found)>1:e.update(status='needs_review',failure_reason='相同DOI对应多个固定编号，请先用set明确literature_id。');return False
  if not found:return False
@@ -82,7 +85,7 @@ def ingest(root,d,state,e,path,source_url='',version='待核实',copy=True):
  e['events'].append({'at':now(),'event':'pdf_checked','sha256':e['sha256'],'status':e['status']});batches.write(root,d,state);return check
 
 def candidate_allowed(candidate,channel):
- host=__import__('urllib.parse',fromlist=['urlsplit']).urlsplit(candidate['url']).hostname or ''
+ host=urlsplit(candidate['url']).hostname or ''
  if channel=='ieee':return host=='ieeexplore.ieee.org'
  if channel=='elsevier':return False
  return True
@@ -98,7 +101,7 @@ def retry_time(attempt):
  return (datetime.datetime.now().astimezone()+datetime.timedelta(seconds=seconds)).isoformat(timespec='seconds')
 
 def download(root,batch,item=None,channel='auto',retry=False,limit=None,dry_run=False,require_published=False):
- d,state=batches.read(root,batch);cfg=configuration(root);catalog=library.read(root);entries=selected(state,item);count=0
+ d,state=batches.read(root,batch);cfg=configuration(root);catalog=library_index.read(root);entries=selected(state,item);count=0
  for e in entries:
   if limit is not None and count>=limit:break
   # A saved status is not enough if a user moved or modified the file.

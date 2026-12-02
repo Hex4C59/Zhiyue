@@ -3,12 +3,13 @@ import contextlib,io,json,os,subprocess,sys,tempfile,unittest,zipfile
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from common import *
-import batches,library,workflow
-from validation import verify,poppler
-from transport import Transport
-from archiving import archive
-from sharing import pack
+from acquisition import batches, workflow
+from acquisition.transport import Transport
+from acquisition.validation import poppler, verify
+from common import DEFAULT_CONFIG, atomic_text, csv_text, load, normalize_doi, rel, save, sha256, within
+from library import catalog as library
+from library.archiving import archive
+from library.sharing import pack
 
 TITLE='A synthetic study of robust literature workflows'
 DOI='10.5555/workflow.example'
@@ -47,14 +48,14 @@ class WorkflowTests(unittest.TestCase):
   with patch.object(Transport,'json',return_value=(None,[{'http_status':429}])):
    workflow.prepare_publications(self.root,d,state)
   self.assertEqual(e['status'],'verified');self.assertIn('429',e['publication_note']);self.assertNotIn('publication',e)
-  from providers.public import metadata_from_crossref
+  from acquisition.providers.public import metadata_from_crossref
   e['metadata']=metadata_from_crossref({'DOI':DOI,'title':[TITLE],'event':{'name':'Test Conference'}})
   with patch.object(Transport,'json',side_effect=AssertionError('已查到的记录不应再次联网')):
    workflow.prepare_publications(self.root,d,state)
   self.assertEqual(e['publication']['venue'],'Test Conference');self.assertNotIn('publication_note',e)
 
  def test_ieee_旧链接与实际页面的候选使用同一入口(self):
-  from providers.public import candidate_url
+  from acquisition.providers.public import candidate_url
   url='https://ieeexplore.ieee.org/document/8273615'
   self.assertEqual(candidate_url('http://IEEEXPLORE.IEEE.ORG:80/document/8273615'),url)
   for raw in ('http://other.example/paper','http://ieeexplore.ieee.org:81/pdf','http://[bad'):
@@ -64,7 +65,7 @@ class WorkflowTests(unittest.TestCase):
   page=self.root/'page.html';page.write_text('<a href="http://example.org/no.pdf">PDF</a>'
                                            '<a href="https://example.org/yes.pdf">PDF</a>','utf-8')
   pdf=fixture_pdf(self.root/'download.pdf')
-  with patch('workflow.public.discover',return_value=(None,raw,[])),patch.object(Transport,'request',
+  with patch('acquisition.workflow.public.discover',return_value=(None,raw,[])),patch.object(Transport,'request',
        side_effect=[(page,[{'http_status':200,'returncode':0}]),(pdf,[{'http_status':200,'returncode':0}])]) as fetch:
    actual=workflow.download(self.root,'sample')['entries'][0]
   self.assertEqual([call.args[0] for call in fetch.call_args_list],[url,'https://example.org/yes.pdf'])
@@ -72,13 +73,13 @@ class WorkflowTests(unittest.TestCase):
   self.assertEqual(sum('candidate_rejected' in a for a in actual['attempts']),2)
 
  def test_启动器与提交回执(self):
-  from providers import ieee
+  from acquisition.providers import ieee
   from run import doctor
   d,state=self.batch();e=state['entries'][0];e['doi']='10.1109/acii.2017.8273615'
   launcher=self.root/'启动.ps1';launcher.touch()
   with patch.dict(os.environ,{'LITERATURE_INSTSCI':'relative.ps1'}):
    self.assertFalse(doctor(self.root)['instsci_launcher_exists'])
-  with patch.dict(os.environ,{'LITERATURE_INSTSCI':str(launcher)}),patch('providers.ieee.subprocess.run') as submit:
+  with patch.dict(os.environ,{'LITERATURE_INSTSCI':str(launcher)}),patch('acquisition.providers.ieee.subprocess.run') as submit:
    submit.return_value=subprocess.CompletedProcess([],0,'Job submitted: test-123\n','')
    resolved=doctor(self.root)['instsci_launcher']
    self.assertTrue(launcher.samefile(resolved))
@@ -88,7 +89,7 @@ class WorkflowTests(unittest.TestCase):
    self.assertEqual(load(d/'ieee/test-123.json')['queueHash'],sha256(d/'ieee/待下载.csv'))
 
  def test_ambiguous_titles_do_not_supply_a_doi(self):
-  from publication import lookup_entry
+  from library.metadata import lookup_entry
   response={'message':{'items':[{'DOI':'10.5555/a','title':[TITLE]},{'DOI':'10.5555/b','title':[TITLE]}]}}
   with patch.object(Transport,'json',return_value=(response,[])):
    result,reason,_=lookup_entry({'title':TITLE},Transport(self.root,self.root/'requests'))
@@ -175,7 +176,7 @@ class WorkflowTests(unittest.TestCase):
  def test_detect_real_hash_mismatch(self):
   p=fixture_pdf(self.root/'papers/topic/old.pdf');save(p.with_suffix('.来源.json'),{'文献编号':'L001','文件名':p.name,'SHA-256':'0'*64,'DOI':DOI});(self.root/'README.md').write_text((self.root/'README.md').read_text('utf-8')+'| L001 | 2026 | Example | [Paper](papers/topic/old.pdf) | 待标记 | |\n','utf-8');cat=library.build(self.root);record=next(r for r in cat['records'] if r['literature_id']=='L001');self.assertEqual(record['integrity_status'],'mismatch');e={**self.entry,'events':[]};self.assertFalse(workflow.local_reuse(self.root,e,cat));self.assertEqual(e['status'],'needs_review')
  def test_elsevier_uses_xml_recorded_main_object(self):
-  from providers.elsevier import fetch
+  from acquisition.providers.elsevier import fetch
   responses=[]
   class Fake:
    def request(inner,url,accept,credential):
@@ -203,19 +204,19 @@ class TransportTests(unittest.TestCase):
    seen.append(input);outfile=Path(command[command.index('--output')+1]);header=Path(command[command.index('--dump-header')+1])
    if len(seen)==1:header.write_text('HTTP/1.1 302 Found\nLocation: https://public.example/paper\nSet-Cookie: private-session=secret\n');outfile.write_text('redirect');return subprocess.CompletedProcess(command,0,'302','')
    header.write_text('HTTP/1.1 403 Forbidden\n');outfile.write_text('echo '+secret);return subprocess.CompletedProcess(command,0,'403','echo '+secret)
-  with patch.dict(os.environ,{'ELSEVIER_API_KEY':secret}),patch('transport.subprocess.run',side_effect=fake):p,a=self.t.request('https://api.elsevier.com/content/article/test',credential=True)
+  with patch.dict(os.environ,{'ELSEVIER_API_KEY':secret}),patch('acquisition.transport.subprocess.run',side_effect=fake):p,a=self.t.request('https://api.elsevier.com/content/article/test',credential=True)
   self.assertIn(secret,seen[0]);self.assertNotIn(secret,seen[1]);self.assertNotIn(secret,json.dumps(a));self.assertNotIn(secret,p.read_text());self.assertEqual(list((self.root/'responses').glob('*.headers')),[])
  def test_429_is_not_retried(self):
   def fake(command,**kw):
    Path(command[command.index('--output')+1]).write_text('rate limit');Path(command[command.index('--dump-header')+1]).write_text('HTTP/1.1 429 Too Many Requests\nRetry-After: 30\n');return subprocess.CompletedProcess(command,0,'429','')
-  with patch('transport.subprocess.run',side_effect=fake) as m:p,a=self.t.request('https://public.example/paper')
+  with patch('acquisition.transport.subprocess.run',side_effect=fake) as m:p,a=self.t.request('https://public.example/paper')
   self.assertEqual(m.call_count,1);self.assertEqual(a[0]['retry_after'],'30')
  def test_重定向继续核对凭据和协议(self):
   for location in ('http://remote.example/x','https://user:pass@remote.example/x','file://localhost/x'):
    def redirect(command,**kw):
     Path(command[command.index('--dump-header')+1]).write_text('HTTP/1.1 302\nLocation: '+location+'\n')
     return subprocess.CompletedProcess(command,0,'302','')
-   with patch('transport.subprocess.run',side_effect=redirect) as call:
+   with patch('acquisition.transport.subprocess.run',side_effect=redirect) as call:
     _,records=self.t.request('https://public.example/paper')
     self.assertEqual(call.call_count,1);self.assertIn('redirect_rejected',records[-1])
 

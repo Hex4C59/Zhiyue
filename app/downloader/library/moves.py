@@ -14,11 +14,13 @@ import uuid
 from collections import defaultdict
 from pathlib import Path
 
+from acquisition import batches
 from common import CliError, atomic_text, load, meta, now, rel, save, sha256
-import library as library_index
-from categories import (
+from storage.locking import library_lock
+from . import catalog as library_index
+from .categories import (
     INVALID, MAX_TEXT, PAPER_ID, PATH_FIELDS, RENAME_TIMEOUT, RESERVED, SIDECAR_SUFFIX, TEXT_SUFFIXES,
-    _raise_walk_error, _read_text, _rebuild_catalog, _variants, library_lock, plain_component, require_category,
+    _raise_walk_error, _read_text, _rebuild_catalog, _variants, plain_component, require_category,
 )
 
 MOVE_JOURNAL_PARTS = ('tmp', 'paper_moves')
@@ -125,7 +127,6 @@ def _write_move_reference(path, reference):
 
 def _update_ledger_files(root, mapping):
     """Rewrite archived paths on batch entries; the batch-level category stays unchanged."""
-    import batches
     pairs = dict(mapping)
     changed = 0
     for batch in batches.ids(root):

@@ -7,10 +7,11 @@ import stat
 import uuid
 from pathlib import Path
 
-from categories import library_lock, plain_component
-from common import CliError, sha256
+from common import CliError, DOWNLOADER_DIR, sha256
+from storage.locking import library_lock
+from .categories import plain_component
 
-TEMPLATES = Path(__file__).resolve().parents[1] / 'templates' / 'skills'
+TEMPLATES = DOWNLOADER_DIR.parent / 'templates' / 'skills'
 MAX_SKILL_FILE = 256 * 1024
 ACTIONS = {'disable', 'enable', 'uninstall'}
 

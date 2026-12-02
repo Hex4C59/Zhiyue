@@ -1,9 +1,10 @@
-"""Export curated sharing packages from arbitrary batches; verify every ZIP member."""
+"""按批次生成分享包并核验 ZIP 内的文件。"""
 from __future__ import annotations
-import io,json,re,zipfile
-from pathlib import Path
-from common import *
-import batches,library
+import hashlib, io, json, re, zipfile
+from pathlib import Path, PurePosixPath
+from common import atomic_text, csv_text, load, meta, now, rel, safe_url, save, sha256, slug, within
+from acquisition import batches
+from . import catalog as library
 
 
 def checked_zip(destination,mapping,prefix='',stored=False):
@@ -13,7 +14,7 @@ def checked_zip(destination,mapping,prefix='',stored=False):
  if part.exists():raise ValueError('存在未完成打包文件，请先核对：'+str(part))
  hashes={}
  for n,p in mapping.items():
-  pp=__import__('pathlib').PurePosixPath(n)
+  pp=PurePosixPath(n)
   if pp.is_absolute() or '..' in pp.parts:raise ValueError('包内路径不合法')
   hashes[n]=sha256(p)
  with zipfile.ZipFile(part,'x',compression=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED,compresslevel=None if stored else 6,allowZip64=True) as z:

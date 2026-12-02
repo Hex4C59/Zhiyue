@@ -3,9 +3,9 @@ from __future__ import annotations
 import os,re,urllib.parse
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
-from publication import publication_from_work
-from common import norm,normalize_doi,safe_url,now
-from transport import request_url
+from common import norm, normalize_doi, safe_url, now
+from library.metadata import publication_from_work
+from ..transport import request_url
 
 
 def candidate_url(raw):

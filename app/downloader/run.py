@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""Unified literature workflow. Run --help; no command defaults to a network crawl."""
+"""文献工具命令行入口。"""
 from __future__ import annotations
 import argparse,json,os,shutil,sys
 from pathlib import Path
-# 桌面版随包的是 embeddable Python，它的 python313._pth 接管 sys.path 初始化，
-# 不再自动加入脚本目录（与 -P 相同）；显式加入同目录才能导入 common、batches 等同级模块。
-sys.path.insert(0,str(Path(__file__).resolve().parent))
-from common import *
-import batches,library,workflow
-from validation import verify,poppler
+# 随包便携 Python 的 _pth 接管搜索路径，启动时显式加入下载器根目录。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from acquisition import batches, workflow
+from acquisition.providers import ieee
+from acquisition.transport import Transport
+from acquisition.validation import poppler, verify
+from common import (
+    CliError, LockTimeout, configuration, load, lock, meta, normalize_doi, now, rel, safe_url, sha256, slug, within,
+)
+from library import catalog, categories, moves, skills
+from library.archiving import archive
+from library.sharing import pack
+from storage.locking import library_lock
 
 ROOT=Path(__file__).resolve().parents[2]/'library'
 def output(value):print(json.dumps(value,ensure_ascii=False,indent=2))
@@ -53,15 +60,13 @@ def parser():
  return p
 
 def doctor(root,network=False):
- from providers.ieee import launcher_path
- launcher=launcher_path()
+ launcher=ieee.launcher_path()
  cfg=configuration(root);creds=cfg['credentials'];info={'python':sys.version.split()[0],'python_executable':sys.executable,'curl':shutil.which('curl.exe') or shutil.which('curl'),'pdftoppm':poppler(),'pypdf':None,'instsci_launcher_exists':launcher is not None,'instsci_launcher':str(launcher) if launcher else None,'credential_values_saved':False,'environment_configured':{name:bool(os.environ.get(env)) for name,env in creds.items()}}
  try:
   import importlib.metadata
   info['pypdf']=importlib.metadata.version('pypdf')
  except importlib.metadata.PackageNotFoundError:pass
  if network:
-  from transport import Transport
   t=Transport(root,meta(root)/'tmp/download_tool_setup_20261102/doctor');data,a=t.json('https://api.crossref.org/works/10.1109/ICASSP39728.2021.9414420');info['crossref_http']=a[-1]['http_status'];info['crossref_exact_doi_ok']=normalize_doi((data or {}).get('message',{}).get('DOI'))=='10.1109/icassp39728.2021.9414420'
  info['ready_for_pdf_workflow']=bool(info['curl'] and info['pdftoppm'] and info['pypdf']);return info
 
@@ -70,33 +75,24 @@ def main(argv=None):
  if not (root/'README.md').exists():raise ValueError('指定目录缺少README.md，请确认文献库根目录')
  if args.command=='doctor':return doctor(root,args.network)
  if args.command=='catalog':
-  import categories
-  with categories.library_lock(root):c=library.build(root,not args.no_hash,locked=True)
+  with library_lock(root):c=catalog.build(root,not args.no_hash,locked=True)
   return {k:c[k] for k in ['record_count','archived_primary_count','source_record_count']}|{'issue_count':len(c['issues'])}
  if args.command=='migrate':
-  import categories
-  with categories.library_lock(root):
+  with library_lock(root):
    with lock(meta(root)/'batches/.migration.lock'):return batches.migrate_legacy(root)
  if args.command=='rename-category':
-  import categories
   return categories.rename(root,args.category,args.subcategory,args.name)
  if args.command=='delete-category':
-  import categories
   return categories.delete(root,args.category,args.subcategory)
  if args.command=='manage-skill':
-  from skill_management import manage
-  return manage(root,args.action,args.directory,args.revision)
+  return skills.manage(root,args.action,args.directory,args.revision)
  if args.command=='move-paper':
-  import categories
-  return categories.move_paper(root,args.literature_id,args.category,include_related_versions=args.include_related_versions)
+  return moves.move_paper(root,args.literature_id,args.category,include_related_versions=args.include_related_versions)
  if args.command=='move-papers':
-  import categories
   items=json.loads(args.input.read_text('utf-8-sig'))
-  return categories.move_papers(root,items)
+  return moves.move_papers(root,items)
  if args.command=='repair':
-  import categories
-  from archiving import archive
-  result={'rename':categories.repair_renames(root),'moves':categories.repair_moves(root),'archive':[]}
+  result={'rename':categories.repair_renames(root),'moves':moves.repair_moves(root),'archive':[]}
   for journal in sorted((meta(root)/'tmp').glob('*/archive_backups/*_归档事务.json')):
    receipt=load(journal,{})
    if not isinstance(receipt,dict) or receipt.get('state')!='prepared':continue
@@ -107,8 +103,10 @@ def main(argv=None):
    except Exception as exc:
     result['archive'].append({'batch':batch,'action':'failed','error':str(exc)})
   # committed 之后仍可能停在索引重建前；repair 结束前统一重建一次派生索引。
-  with categories.library_lock(root):catalog=library.build(root,locked=True)
-  result['catalog']={k:catalog[k] for k in ['record_count','archived_primary_count','source_record_count']}|{'issue_count':len(catalog['issues'])}
+  with library_lock(root):
+   summary = catalog.build(root,locked=True)
+  result['catalog'] = {k: summary[k] for k in ('record_count', 'archived_primary_count', 'source_record_count')}
+  result['catalog']['issue_count'] = len(summary['issues'])
   return result
  if args.command=='status':
   names=[args.batch] if args.batch else batches.ids(root);result=[]
@@ -116,7 +114,6 @@ def main(argv=None):
    d,x=batches.read(root,name);result.append({'batch':name,'entries':len(x['entries']),'counts':x.get('counts',{}),'scope_note':x.get('scope_note','')})
   return result
  if args.command=='pack':
-  from sharing import pack
   names=batches.ids(root) if args.all else [n for a in args.batch or [] for n in a.split(',')]
   if not names:raise ValueError('请指定--batch或--all')
   if len(names)!=len(set(names)):raise ValueError('同一批次重复指定')
@@ -124,8 +121,7 @@ def main(argv=None):
  d=batches.batch_dir(root,args.batch)
  with lock(meta(root)/'batches'/('.'+slug(args.batch)+'.lock'),timeout=20):
   if args.command=='import':
-   import categories
-   with categories.library_lock(root):
+   with library_lock(root):
     category=rel(root,categories.require_category(root,args.category or configuration(root)['archive_category']))
     x=batches.create(root,args.batch,args.input,category,locked=True)
    return {'batch':args.batch,'entries':len(x['entries']),'category':x['category']}
@@ -134,12 +130,10 @@ def main(argv=None):
    x=workflow.download(root,args.batch,args.item,args.channel,args.retry,args.limit,args.dry_run,args.require_published);return {'batch':args.batch,'counts':x.get('counts',{}),'dry_run':args.dry_run}
   d,x=batches.read(root,args.batch)
   if args.command=='archive':
-   from archiving import archive
    workflow.prepare_publications(root,d,x,args.item)
    return archive(root,args.batch,args.item,args.category)
   if args.command=='ieee':
-   from providers.ieee import prepare
-   r=prepare(root,d,x,x['entries'],args.submit);batches.write(root,d,x);return r
+   r=ieee.prepare(root,d,x,x['entries'],args.submit);batches.write(root,d,x);return r
   entries=workflow.selected(x,getattr(args,'item',None))
   if args.command in ('attach','review','set') and len(entries)!=1:raise ValueError('此操作一次只处理一个明确条目')
   if args.command=='attach':
@@ -187,7 +181,7 @@ def main(argv=None):
    if args.version:e['version']=args.version
    if args.type:e['document_type']=args.type
    if args.literature_id:
-    if not any(r['literature_id']==args.literature_id for r in library.read(root)['records']):raise ValueError('所指定已有编号不存在')
+    if not any(r['literature_id']==args.literature_id for r in catalog.read(root)['records']):raise ValueError('所指定已有编号不存在')
     e['literature_id']=args.literature_id
    e['status']='pending';e['metadata_choices']=[];e['validation']={};e['events'].append({'at':now(),'event':'input_updated'});batches.write(root,d,x);return {'item':e['item_id'],'status':e['status']}
 

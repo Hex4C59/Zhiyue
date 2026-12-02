@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 import json
 
-import library_db
+from storage import database
 import diagnostic_reviews
 
 
@@ -10,7 +10,7 @@ LIMIT = 300
 
 
 def append(root, entries):
-    with library_db.transaction(root) as db:
+    with database.transaction(root) as db:
         db.execute('''CREATE TABLE IF NOT EXISTS app_diagnostics (
             id INTEGER PRIMARY KEY, createdAt TEXT NOT NULL, level TEXT NOT NULL CHECK(level IN ('warning','error')),
             source TEXT NOT NULL CHECK(source IN ('http','frontend')), context TEXT NOT NULL,
@@ -81,7 +81,7 @@ def item_entries(db):
 
 
 def read(root):
-    with library_db.reader(root) as db:
+    with database.reader(root) as db:
         rows = []
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_diagnostics'").fetchone():
             rows = [dict(row, id=f"app:{row['id']}") for row in db.execute(

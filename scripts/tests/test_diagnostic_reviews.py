@@ -8,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT/'app/downloader'), str(ROOT/'app/web/python')]
-import library_db
+from storage import database
 import diagnostic_reviews as reviews
 from common import save, sha256
 from diagnostics_store import entry
@@ -22,7 +22,7 @@ class ReviewTests(unittest.TestCase):
         self.db = sqlite3.connect(':memory:')
         self.addCleanup(self.db.close)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(library_db.SCHEMA)
+        self.db.executescript(database.SCHEMA)
         self.folder = self.root / '.zhiyue/batches/b'
         self.when = '2026-12-01T12:00:00Z'
 

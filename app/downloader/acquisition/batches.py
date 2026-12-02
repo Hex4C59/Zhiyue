@@ -1,10 +1,12 @@
-"""Input and batch state. Existing six batches remain in their archive locations."""
+"""清单解析、批次台账及历史批次关联。"""
 from __future__ import annotations
-import csv,io,json,re,shutil
-import library_db
-import library_records
+from collections import Counter
+import csv, io, json, os, re, shutil
 from pathlib import Path
-from common import *
+
+from common import atomic_text, configuration, csv_text, load, meta, normalize_doi, now, rel, safe_url, sha256, within
+from library import catalog
+from storage import database, records
 
 ALIASES={'doi':['doi','DOI'],'title':['title','题名','题目','论文题名','英文题名'],'authors':['authors','author','作者','作者_原清单','原清单作者'],'year':['year','年份','年份_原清单','原清单年份'],'venue':['venue','期刊或会议','期刊','期刊_原清单'],'seq':['seq','序号','原序号','组内原序号'],'url':['url','URL','链接','出版记录','出版页面']}
 def field(row,name,default=''):
@@ -59,17 +61,17 @@ def batch_dir(root,batch):
  if d==meta(root)/'batches':raise ValueError('请指定批次名')
  return d
 def ids(root):
- if not library_db.database_path(root).exists():return []
- with library_db.reader(root) as db:return [row[0] for row in db.execute('SELECT id FROM download_batches ORDER BY id')]
+ if not database.database_path(root).exists():return []
+ with database.reader(root) as db:return [row[0] for row in db.execute('SELECT id FROM download_batches ORDER BY id')]
 
 def read(root,batch):
  d=batch_dir(root,batch)
- with library_db.reader(root) as db:return d,library_records.batch_read(db,batch)
+ with database.reader(root) as db:return d,records.batch_read(db,batch)
 
 def write(root,d,state,*,locked=False):
  if batch_dir(root,state['batch_id'])!=d:raise ValueError('批次编号与目录不一致')
- state['updated_at']=now();state['counts']=dict(__import__('collections').Counter(e['status'] for e in state['entries']))
- with library_db.transaction(root,locked=locked) as db:library_records.batch_save(db,state)
+ state['updated_at']=now();state['counts']=dict(Counter(e['status'] for e in state['entries']))
+ with database.transaction(root,locked=locked) as db:records.batch_save(db,state)
  return export(root,d,state)
 
 def export(root,d,state):
@@ -78,7 +80,6 @@ def export(root,d,state):
   file=e.get('file');link=''
   if file:
    p=within(root,file)
-   import os
    link=f"[打开](<{Path(os.path.relpath(p,d)).as_posix()}>)"
   lines.append(f"| {e['seq']} | {e['item_id']} | {e.get('literature_id') or '待分配'} | {e['title'].replace('|','／')} | {e['status']} | {e.get('format') or ''} | {e.get('version','待核实').replace('|','／')} | {e.get('document_type','full_article')} | {link} |")
  if state.get('scope_note'):lines+=['',state['scope_note']]
@@ -95,8 +96,7 @@ def create(root,batch,input_file,category=None,*,locked=False):
  x={'schema_version':1,'batch_id':batch,'created_at':now(),'category':category or configuration(root)['archive_category'],'input_file':rel(root,original),'input_sha256':sha256(original),'entries':entries,'scope_note':''};write(root,d,x,locked=locked);return x
 
 def migrate_legacy(root):
- from library import read as read_library
- cat=read_library(root);byid={r['literature_id']:r for r in cat['records']};summary=[]
+ cat=catalog.read(root);byid={r['literature_id']:r for r in cat['records']};summary=[]
  for g in range(1,7):
   old=Path(root)/f'papers/09_情感综述调研/20261102_{g:02d}';ledger=old/'下载状态.json'
   if not ledger.exists():continue

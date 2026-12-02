@@ -1,8 +1,8 @@
-"""Bounded curl transport. Credentials are scoped to the exact Elsevier API host."""
+"""通过 curl 获取下载响应，按主机发送配置的凭据。"""
 from __future__ import annotations
 import email.utils,json,os,shutil,subprocess,time,urllib.parse,uuid
 from pathlib import Path
-from common import *
+from common import configuration, load, lock, meta, now, safe_url, scrub, slug
 
 def request_url(url):
  if not isinstance(url,str) or not url or any(ch.isspace() or ord(ch)<32 or ch=='\\' for ch in url):
