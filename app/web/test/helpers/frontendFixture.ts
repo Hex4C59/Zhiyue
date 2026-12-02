@@ -52,7 +52,7 @@ export interface FrontendFixtureOptions {
   pdfTextLines?: Json[];
   pdfTranslation?: Json;
   downloadApi?: (call: TranslationApiCall) => unknown;
-  publicationApi?: (call: TranslationApiCall) => Publication | Promise<Publication>;
+  publicationApi?: (call: TranslationApiCall) => Publication | Record<string, unknown> | Promise<Publication | Record<string, unknown>>;
   papers?: FixturePaper[];
   chats?: Json[];
   // 归类接口及会话补查可延迟或丢失响应；next 使用持久化运行记录的模拟服务。
@@ -424,7 +424,7 @@ export async function fixture(
     }
     if (path === '/api/library')
       return { papers: structuredClone(papers), categories: ['01_超声', '02_模型'] };
-    if (publicationApi && /^\/api\/papers\/L\d+\/publication$/.test(path)) return publicationApi(call);
+    if (publicationApi && /^\/api\/papers\/L\d+\/publication(\/doi)?$/.test(path)) return publicationApi(call);
     if (path === '/api/categories' && options.method === 'POST') {
       return body.parent
         ? { category: body.parent, subcategory: `01_${body.name}` }

@@ -146,7 +146,7 @@ export interface ChatServiceOptions {
   library: Pick<Library, 'getPaper' | 'getLibrary' | 'safeFile' | 'readDocument' | 'refresh' |
     'createCategory' | 'renameCategory' | 'deleteCategory' | 'resolveCategory' | 'movePaper'>;
   jobs: Pick<JobManager, 'startDownload' | 'startAction' | 'startPaperMove' | 'startClassificationMove' |
-    'getJob' | 'listJobs'>;
+    'startLocalImports' | 'getJob' | 'listJobs'>;
   emit: (event: ChatEvent) => unknown;
   extract: (file: string, pages?: number[]) => Promise<unknown>;
   /** 单篇论文文字层检索；由服务端复用 extract.py，避免模型逐页读取。 */
@@ -160,6 +160,15 @@ export interface ChatServiceOptions {
   readSkill?: (name: unknown, file?: unknown) => Promise<{ name: string; file: string; text: string }>;
   /** 读取与当前原文匹配的最新已完成中文译本；由服务端延迟装配，避免与翻译服务循环依赖。 */
   readPaperTranslation?: (paperId: string, offset?: number, limit?: number) => Promise<unknown>;
+  /** 查缺 DOI 文献的出版候选；与阅读页「补充信息」共用同一查询。 */
+  findPaperDoi?: (paperId: string) => Promise<unknown>;
+  /** 写入用户确认的候选；由服务端重新拉取快照并校验。 */
+  applyPaperDoi?: (
+    paperId: string, candidate: { source: unknown; key: unknown },
+  ) => Promise<unknown>;
+  findAttachment?: (id: string) => {
+    id: string; name: string; mime: string; size: number; path: string;
+  } | null;
   /** 斜杠命令与 read_skill 使用的库内技能注册表；未提供时只开放本地命令。 */
   skills?: SkillRuntime;
   /** 手动压缩会话上下文；未提供时 /compact 报错。 */

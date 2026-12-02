@@ -44,11 +44,23 @@ def save_note(root, payload):
 def save_publication(root, payload):
     paper_id, pub = payload['id'], payload['publication']
     doi = normalize_doi(pub['doi'])
+    # 来源记录原本缺 DOI 时，只有在用户从候选里选定后才允许补写。
+    adopt = normalize_doi(payload.get('adoptDoi')) if payload.get('adoptDoi') is not None else ''
+    adopt_venue = payload.get('adoptVenue') if isinstance(payload.get('adoptVenue'), str) else ''
+    # 无 DOI 的旧会议论文只能写入期刊或会议与快照，不伪装成已有 DOI。
+    record_only = bool(adopt_venue) and not adopt
     with database.transaction(root) as db:
         row = db.execute('SELECT details FROM catalog_papers WHERE id=?', (paper_id,)).fetchone()
         paper = json.loads(row[0]) if row else {}
         source = paper.get('source_record')
-        if not source or source != payload['source'] or not doi or doi != paper.get('doi'):
+        current = normalize_doi(paper.get('doi'))
+        if adopt:
+            if current or adopt != doi:
+                raise ValueError('文献已有 DOI 或与所选候选不符，请刷新列表。')
+        elif record_only:
+            if current or doi or payload['publication'].get('doi'):
+                raise ValueError('该记录含 DOI，请改用 DOI 写入。')
+        elif not source or source != payload['source'] or not doi or doi != paper.get('doi'):
             raise ValueError('文献的 DOI 或主来源已变更，请刷新列表。')
         path = root / source
         if (not path.is_relative_to(root / 'papers') or not path.name.endswith('.来源.json') or
@@ -58,13 +70,23 @@ def save_publication(root, payload):
         indexed = md_rows(root).get(paper_id, {}).get('pdfs', [])
         if ((indexed and indexed[0][1] != root / paper['file']) or
                 pick(data, '文献编号', 'literature_id', default=paper_id) != paper_id or
-                normalize_doi(pick(data, 'DOI', 'doi')) != doi):
+                (not adopt and not record_only and normalize_doi(pick(data, 'DOI', 'doi')) != doi) or
+                (adopt and normalize_doi(pick(data, 'DOI', 'doi')) not in ('', adopt))):
             raise ValueError('来源记录已变更，请重建索引后重试。')
+        if adopt:
+            # 来源记录写入后目录重建才能读到 DOI，这里先同步内存中的主记录和版本。
+            data['DOI'] = adopt
+            paper['doi'] = adopt
         previous = data.get('Crossref出版信息')
         if isinstance(previous, dict) and previous.get('doi') == doi and publication_time(previous) > publication_time(pub):
             pub = previous
         data['Crossref出版信息'] = pub
         data.pop('出版信息待查原因', None)
+        if adopt:
+            data['DOI'] = adopt
+        # 来源记录中的期刊或会议字段是索引重建时的依据，与快照同时写入。
+        if adopt or record_only:
+            data['期刊或会议'] = adopt_venue or pub['venue']
         save(path, data)
         # 同编号的其他版本可能已有更新的快照，与 catalog 重建时的选择一致。
         latest = pub
@@ -73,6 +95,8 @@ def save_publication(root, payload):
             if version.get('source_record') == source:
                 version['publication'] = pub
                 version.pop('publicationNote', None)
+                if adopt:
+                    version['doi'] = adopt
                 db.execute('UPDATE catalog_versions SET details=? WHERE paper_id=? AND position=?',
                            (records.encode(version), paper_id, position))
             other = version.get('publication')
@@ -80,6 +104,10 @@ def save_publication(root, payload):
                 latest = other
         paper['publication'] = latest
         paper.pop('publicationNote', None)
+        if adopt:
+            paper['doi'] = doi
+        if adopt or record_only:
+            paper['venue'] = adopt_venue or pub['venue']
         db.execute('UPDATE catalog_papers SET details=? WHERE id=?', (records.encode(paper), paper_id))
         return latest
 

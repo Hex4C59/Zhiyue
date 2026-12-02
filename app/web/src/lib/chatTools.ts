@@ -92,6 +92,19 @@ export const dynamicTools: DynamicTool[] = [
     inputSchema: object({}),
   },
   {
+    type: 'function', name: 'find_paper_doi',
+    description: '为缺 DOI 的文献按题名与作者查 Crossref 和 OpenAlex，列出题名相近的记录与来源。'
+      + '本工具只返回候选，不改写来源记录；把候选告诉用户，用户确认后由用户在阅读页选定，'
+      + '或用 apply_paper_doi 写入。不得自行认定哪一条是这篇论文。',
+    inputSchema: object({ paperId: stringSchema }, ['paperId']),
+  },
+  {
+    type: 'function', name: 'apply_paper_doi',
+    description: '把用户已确认的候选写回文献来源记录：带 DOI 的补 DOI 与出版信息，只有 OpenAlex 记录时只补期刊或会议。'
+      + '必须在用户明确选定某个候选后才调用，不得臆造或直接拼 DOI；文献已有 DOI 时会报错。',
+    inputSchema: object({ paperId: stringSchema, source: { type: 'string', enum: ['crossref', 'openalex'] }, key: stringSchema }, ['paperId', 'source', 'key']),
+  },
+  {
     type: 'function', name: 'read_paper_translation',
     description: '读取指定论文与当前原文匹配的最新已完成中文精读翻译（zh.md），支持 offset/limit 分段读取；'
       + '若尚未完成翻译则返回 available: false。长译文先读标题、摘要、引言与结论即可判断主题。',
@@ -160,6 +173,25 @@ export const dynamicTools: DynamicTool[] = [
     } }, ['groups']),
   },
   { type: 'function', name: 'download_papers', description: '用户要求下载时调用统一文献工具：查重、下载、核验并归档已通过验证的文件。返回后台任务ID；排队不等于已下载，请据状态报告。category为papers/下的相对归档目录；不传则归入情感综述调研/网站导入。IEEE可使用已有机构工具，需登录时由用户完成。', inputSchema: object({ input: stringSchema, channel: { type: 'string', enum: ['public', 'auto', 'ieee'] }, category: stringSchema }, ['input']) },
+  {
+    type: 'function', name: 'import_attachments',
+    description: '把用户本次消息附带的 PDF 导入文献库并归档。题名、作者、年份和 DOI 取自主条目书目信息，'
+      + '缺失字段由 PDF 首页核验后保留待人工确认。category 为 papers/ 下的目标分类，不传则归入情感综述调研/网站导入；'
+      + '需要新目录时先用 create_category。返回后台任务 ID，排队不等于已归档，须用 get_download_status 核对。',
+    inputSchema: object({
+      items: {
+        type: 'array', minItems: 1, maxItems: 100,
+        items: object({
+          files: { type: 'array', items: stringSchema, minItems: 1, maxItems: 8 },
+          title: stringSchema,
+          authors: { type: 'array', items: stringSchema },
+          year: stringSchema,
+          doi: stringSchema,
+        }),
+      },
+      category: stringSchema,
+    }, ['items']),
+  },
   { type: 'function', name: 'continue_download_batch', description: '续跑已有下载批次，或核验、归档、收集本批次机构下载文件。IEEE操作默认仅准备队列，用户要求实际机构获取时才传submit=true。不能将待人工核对的文件标记为核验通过。', inputSchema: object({ batch: stringSchema, action: { type: 'string', enum: ['download', 'verify', 'archive', 'ieee', 'collect'] }, submit: { type: 'boolean' } }, ['batch', 'action']) },
   { type: 'function', name: 'get_download_status', description: '查看文献下载任务的实际进度、日志及批次统计。', inputSchema: object({ jobId: stringSchema }, ['jobId']) },
   {
@@ -204,6 +236,13 @@ export interface ToolExecutionHost {
   }): Promise<ChatNoteDraft>;
   proposeFolderDeletes(chat: Chat, values: unknown): Promise<Record<string, unknown>>;
   proposePaperClassifications(chat: Chat, values: unknown): Promise<Record<string, unknown>>;
+  /** 查缺 DOI 文献的出版候选；与阅读页「补充信息」共用同一查询。 */
+  findPaperDoi?(paperId: string): Promise<unknown>;
+  /** 写入用户确认的候选；由服务端重新拉取快照并校验来源。 */
+  applyPaperDoi?(paperId: string, candidate: { source: unknown; key: unknown }): Promise<unknown>;
+  /** 本次回合上传的附件，按上传编号查找，用于导入 PDF。 */
+  findAttachment?(id: string): { id: string; name: string; mime: string; size: number; path: string } | null;
+  importAttachments?(chat: Chat, values: unknown): Promise<Record<string, unknown>>;
 }
 
 export type ToolContentItem =
@@ -361,6 +400,15 @@ export async function executeToolCall(
         })),
       })),
     };
+  } else if (tool === 'find_paper_doi') {
+    if (!host.findPaperDoi) throw new Error('当前助手未启用出版信息查询。');
+    const paper = await paperFor(args.paperId);
+    result = await host.findPaperDoi(paper.id);
+  } else if (tool === 'apply_paper_doi') {
+    if (!host.applyPaperDoi) throw new Error('当前助手未启用出版信息写入。');
+    const paper = await paperFor(args.paperId);
+    result = await host.applyPaperDoi(paper.id, { source: args.source, key: args.key });
+    host.emit({ type: 'library' });
   } else if (tool === 'read_paper_translation') {
     if (!host.readPaperTranslation) throw new Error('当前助手未启用中文译本读取。');
     const paper = await paperFor(args.paperId);
@@ -394,6 +442,9 @@ export async function executeToolCall(
   } else if (tool === 'move_papers') {
     const { id, status, title } = await queuePaperMoves(host, args.groups, args.includeRelatedVersions);
     result = { id, status, title, message: '已提交任务，请使用 get_download_status 核对实际移动结果。' };
+  } else if (tool === 'import_attachments') {
+    if (!host.importAttachments) throw new Error('当前助手未启用附件导入。');
+    result = await host.importAttachments(chat, args);
   } else if (tool === 'download_papers') {
     result = await host.jobs.startDownload({
       input: args.input,

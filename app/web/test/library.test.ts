@@ -100,6 +100,43 @@ test('旧索引能显示来源会议，手动补充经冷启动和索引重建�
   assert.equal(rebuilt?.citationPages, '15747–15760');
 });
 
+test('无 DOI 的旧会议论文可从 OpenAlex 候选只补上期刊或会议', async t => {
+  const { root, put, records, source, library } = await fixture(t);
+  await put('README.md', `| L001 | 2014 | Meyer | [Paper](<papers/08_SER/01_资源/paper.pdf>) |`);
+  // 来源记录只有题名，没有 DOI，与 L662 的情况一致。
+  await put(source, JSON.stringify({ 文献编号: 'L001', 题名: 'Paper', 作者: 'Meyer' }));
+  seed(root, 'catalog', { records: [{ ...records[0], doi: '', venue: '待核实' }] });
+  const snapshot = {
+    doi: '', title: 'Paper', venue: 'ITG Symposium of Speech Communication', authors: ['Meyer'], year: '2014',
+    volume: '', issue: '', pages: '', citedBy: null, references: null,
+    checkedAt: '2026-12-02T00:00:00Z', source: 'openalex' as const,
+  };
+  libraryDbSync(root, 'publication.save', {
+    id: 'L001', source, publication: snapshot, adoptVenue: snapshot.venue,
+  });
+  const record = JSON.parse(await readFile(path.join(root, source), 'utf8'));
+  assert.equal(record['期刊或会议'], snapshot.venue);
+  assert.equal(record.DOI, undefined, '无 DOI 时不得伪造 DOI 字段');
+  assert.deepEqual(record['Crossref出版信息'], snapshot);
+  await runCli({ root, python: resolvePython(), args: ['catalog'] });
+  const rebuilt = await new Library({ root, stateDir: library.stateDir }).getPaper('L001');
+  assert.equal(rebuilt?.venue, snapshot.venue);
+  assert.equal(rebuilt?.doi, '');
+});
+
+test('来源记录已有 DOI 时只能用 DOI 写入，不能用期刊会议绕过核对', async t => {
+  const { root, records, source, library } = await fixture(t);
+  const doi = '10.1109/icassp.2014.6854658';
+  seed(root, 'catalog', { records: [{ ...records[0], doi, venue: '待核实' }] });
+  assert.throws(() => libraryDbSync(root, 'publication.save', {
+    id: 'L001', source,
+    publication: { doi: '', title: 'Paper', venue: 'Fake venue', authors: [], year: '2014', volume: '', issue: '',
+      pages: '', citedBy: null, references: null, checkedAt: '2026-12-02T00:00:00Z' },
+    adoptVenue: 'Fake venue',
+  }), /含 DOI/);
+  assert.equal((await library.getPaper('L001'))?.venue, '待核实');
+});
+
 test('翻译按主键查当前库原文，状态写入与索引重建相互独立', async t => {
   const a = await fixture(t), b = await fixture(t);
   t.mock.method(a.library, '_data', () => assert.fail('翻译不应加载全库索引'));

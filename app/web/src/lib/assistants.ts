@@ -20,6 +20,12 @@ export interface AssistantServiceOptions {
   renderPage?: ChatServiceOptions['renderPage'];
   /** 读取已完成中文译本；由 createApp 用延迟闭包绑定 PdfTranslationService。 */
   readPaperTranslation?: ChatServiceOptions['readPaperTranslation'];
+  /** 按上传编号查本次附件；导入工具只接受当前会话已上传的文件。 */
+  findAttachment?: ChatServiceOptions['findAttachment'];
+  /** 查缺 DOI 文献的出版候选，与阅读页共用同一查询。 */
+  findPaperDoi?: ChatServiceOptions['findPaperDoi'];
+  /** 写入用户确认的候选。 */
+  applyPaperDoi?: ChatServiceOptions['applyPaperDoi'];
   piClient?: PiClient;
 }
 

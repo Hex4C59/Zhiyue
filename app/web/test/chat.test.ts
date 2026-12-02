@@ -57,6 +57,7 @@ interface Fixture {
   events: ChatEvent[];
   dir: string;
   classificationBatches: PaperMove[][];
+  imports: Array<{ uploads: unknown[]; category?: string }>;
 }
 
 async function fixture(t: test.TestContext): Promise<Fixture> {
@@ -66,6 +67,11 @@ async function fixture(t: test.TestContext): Promise<Fixture> {
   const events: ChatEvent[] = [];
   const classificationJobs = new Map<string, JobRecord>();
   const classificationBatches: PaperMove[][] = [];
+  const imports: Array<{ uploads: unknown[]; category?: string }> = [];
+  const attachments = new Map<string, { id: string; name: string; mime: string; size: number; path: string }>([
+    ['pdf-1', { id: 'pdf-1', name: '论文.pdf', mime: 'application/pdf', size: 1024, path: path.join(dir, '论文.pdf') }],
+    ['img-1', { id: 'img-1', name: '图.png', mime: 'image/png', size: 64, path: path.join(dir, '图.png') }],
+  ]);
   const skillList: Array<{ name: string; description: string; filePath: string; baseDir: string; disableModelInvocation: boolean }> = [
     {
       name: 'paper-reading', description: '判断论文是否值得精读。',
@@ -115,8 +121,15 @@ async function fixture(t: test.TestContext): Promise<Fixture> {
       },
       getJob: (id: string) => classificationJobs.get(id) ?? { id: 'job-1' },
       listJobs: () => [...classificationJobs.values()],
+      startLocalImports: async ({ uploads, category }: { uploads: unknown[]; category?: string }) => {
+        imports.push({ uploads: structuredClone(uploads), category });
+        const job: JobRecord = { id: 'import-1', title: '导入 PDF', batch: 'local-1', status: 'queued', log: '',
+          steps: [], createdAt: '', updatedAt: '' };
+        return { job, skipped: [] };
+      },
     },
     emit: (event: ChatEvent) => events.push(structuredClone(event)),
+    findAttachment: (id: string) => attachments.get(id) ?? null,
     extract: async () => ({ text: '文件内容' }),
     searchPdfText: async (_file: string, query: string) => ({ kind: 'pdf-search', query, hits: [] }),
     pdfOutline: async () => ({ kind: 'pdf-outline', outline: [], total_pages: 3 }),
@@ -145,7 +158,7 @@ async function fixture(t: test.TestContext): Promise<Fixture> {
   } as unknown as ChatServiceOptions;
   const chats = new ChatService(options);
   chats.authenticated = true;
-  return { chats, client, events, dir, classificationBatches };
+  return { chats, client, events, dir, classificationBatches, imports };
 }
 
 const until = async (predicate: () => boolean): Promise<void> => {
@@ -343,7 +356,7 @@ test('会话接入真实协议形状，图片以localImage输入，文件提取�
   assert.equal(turn.input[1]?.type, 'localImage');
   assert.match(turn.input[0]?.text ?? '', /文件内容/);
   assert.match(String(client.calls[0]?.params?.developerInstructions), /文献研究助手/);
-  assert.equal((client.calls[0]?.params?.dynamicTools as unknown[]).length, 24);
+  assert.equal((client.calls[0]?.params?.dynamicTools as unknown[]).length, 27);
 });
 
 test('多条agent消息流可拼接并在turn完成后持久化', async (t) => {
@@ -407,6 +420,83 @@ test('下载请求必须通过命名工具，审批只响应明确点击', async
   chats.approve(approval.approval.id, { decision: 'decline' });
   assert.equal(client.responses.at(-1)?.result.decision, 'decline');
   assert.throws(() => chats.approve(approval.approval.id, { decision: 'accept' }));
+});
+
+test('DOI 工具：查询只返回候选，写入前需用户选定', async (t) => {
+  const { chats, client, events } = await fixture(t);
+  const candidate = { source: 'openalex', key: 'W2399125226', doi: '',
+    title: 'A New Evaluation Methodology', authors: ['Meyer'], year: '2014', venue: 'ITG Symposium' };
+  const applied: unknown[] = [];
+  chats.findPaperDoi = async (paperId: string) => {
+    assert.equal(paperId, 'L001');
+    return { candidates: [candidate] };
+  };
+  chats.applyPaperDoi = async (paperId: string, picked: { source: unknown; key: unknown }) => {
+    applied.push({ paperId, picked });
+    return { venue: candidate.venue, doi: '' };
+  };
+  const chat = chats.create({ paperIds: ['L001'] });
+  chats.library.getPaper = async (id: unknown) => (id === 'L001'
+    ? { id: 'L001', title: 'Paper', file: 'papers/p.pdf', notes: [] } as never : null);
+  await chats.send(chat.id, { text: '帮我查这篇的 DOI' });
+  await until(() => Boolean(chat.threadId));
+  const request = (id: number, tool: string, args: Record<string, unknown>): Promise<void> =>
+    chats.serverRequest({ id, method: 'item/tool/call', params: { threadId: chat.threadId, tool, arguments: args } } as ClientRequest);
+  const reply = () => client.responses.at(-1)?.result as { success: boolean; contentItems: Array<{ text: string }> };
+  await request(1, 'find_paper_doi', { paperId: 'L001' });
+  assert.equal(reply().success, true);
+  assert.match(reply().contentItems[0]?.text ?? '', /W2399125226/);
+  assert.equal(applied.length, 0, '查询不得直接写入');
+  await request(2, 'apply_paper_doi', { paperId: 'L001', source: 'openalex', key: 'W2399125226' });
+  assert.equal(reply().success, true);
+  assert.deepEqual(applied, [{ paperId: 'L001', picked: { source: 'openalex', key: 'W2399125226' } }]);
+  assert.ok(events.some((event) => event.type === 'library'));
+  chats.library.getPaper = async () => null;
+  await request(3, 'find_paper_doi', { paperId: 'L404' });
+  assert.equal(reply().success, false);
+});
+
+test('附件导入：只接受已上传的 PDF，并交给现有导入任务', async (t) => {
+  const { chats, client, events, imports, dir } = await fixture(t);
+  const chat = chats.create();
+  await chats.send(chat.id, { text: '把附件导入到情感计算分类' });
+  await until(() => Boolean(chat.threadId));
+  const request = (id: number, args: Record<string, unknown>): Promise<void> => chats.serverRequest({
+    id, method: 'item/tool/call', params: { threadId: chat.threadId, tool: 'import_attachments', arguments: args },
+  } as ClientRequest);
+  const reply = () => client.responses.at(-1)?.result as { success: boolean; contentItems: Array<{ text: string }> };
+  await request(1, { items: [{ files: ['pdf-1'], title: '论文题名', authors: ['作者'], year: '2024' }] });
+  assert.equal(reply().success, true);
+  assert.match(reply().contentItems[0]?.text ?? '', /import-1/);
+  assert.equal(imports.at(-1)?.uploads.length, 1);
+  assert.deepEqual(imports.at(-1)?.uploads[0], {
+    uploadId: 'pdf-1', uploadPath: path.join(dir, '论文.pdf'),
+    title: '论文题名', authors: ['作者'], year: '2024', doi: undefined,
+  });
+  assert.equal(imports.at(-1)?.category, undefined);
+  assert.ok(events.some((event) => event.type === 'job'));
+  await request(2, { items: [{ files: ['missing'], title: 'x' }] });
+  assert.equal(reply().success, false);
+  assert.match(reply().contentItems[0]?.text ?? '', /附件不存在/);
+  await request(3, { items: [{ files: ['img-1'], title: 'x' }] });
+  assert.equal(reply().success, false);
+  assert.match(reply().contentItems[0]?.text ?? '', /只能导入 PDF/);
+  assert.equal(imports.length, 1);
+});
+
+test('附件导入：全部已在库时返回原编号而不报错', async (t) => {
+  const { chats, client } = await fixture(t);
+  const chat = chats.create();
+  await chats.send(chat.id, { text: '导入附件' });
+  await until(() => Boolean(chat.threadId));
+  (chats.jobs as unknown as { startLocalImports: () => Promise<never> }).startLocalImports = async () => {
+    throw Object.assign(new Error('所选 PDF 均已归档：L007《既有论文》'), { statusCode: 409 });
+  };
+  await chats.serverRequest({ id: 1, method: 'item/tool/call', params: { threadId: chat.threadId,
+    tool: 'import_attachments', arguments: { items: [{ files: ['pdf-1'], title: '既有论文' }] } } } as ClientRequest);
+  const result = client.responses.at(-1)?.result as { success: boolean; contentItems: Array<{ text: string }> };
+  assert.equal(result.success, true);
+  assert.match(result.contentItems[0]?.text ?? '', /L007/);
 });
 
 test('分类工具：新建与改名直接执行，删除先生成待确认卡片', async (t) => {

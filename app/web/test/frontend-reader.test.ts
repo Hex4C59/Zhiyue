@@ -77,11 +77,69 @@ test('出版信息在论文标题下直接补充、刷新或复制，详情按�
   await until(() => /被引\s*1/.test(details.textContent));
   click(page.$('[data-paper="L002"]'));
   await flush();
-  assert.equal(page.$('.publication-lookup'), null);
   assert.equal(page.$('.publication-toggle').getAttribute('aria-expanded'), 'false');
   click(page.$('.publication-toggle'));
   await flush();
-  assert.match(page.$('#publication-details').textContent, /缺少 DOI/);
+  assert.match(page.$('#publication-details').textContent, /来源记录缺少 DOI/);
+  assert.ok(page.$('.publication-lookup'), '缺少 DOI 时也能按题名查询');
+});
+
+test('来源记录缺 DOI 时按题名列出候选，选中后才写入 DOI', async t => {
+  const candidate = {
+    source: 'crossref', key: '10.1109/icassp.2014.6854658', doi: '10.1109/icassp.2014.6854658',
+    title: 'A New Evaluation Methodology for Speech Emotion Recognition',
+    authors: ['P. Meyer', 'T. Fingscheidt'], year: '2014', venue: 'ICASSP 2014',
+  };
+  const calls: Array<{ path: string; body: unknown }> = [];
+  const page = await fixture(t, {
+    papers: [{ literature_id: 'L662', title: 'A New Evaluation Methodology for Speech Emotion Recognition', notes: [] }],
+    publicationApi: ({ path, body }) => {
+      calls.push({ path, body });
+      if (path.endsWith('/doi')) return { ...candidate, checkedAt: '2026-12-02T00:00:00Z' } as never;
+      return { candidates: [candidate] } as never;
+    },
+  });
+  click(page.$('[data-paper="L662"]'));
+  await until(() => page.$('.publication-lookup'));
+  click(page.$('.publication-lookup'));
+  await until(() => page.$('.publication-candidates'));
+  const radio = page.$('input[name="publication-record"]') as HTMLInputElement;
+  assert.equal(radio.value, 'crossref:10.1109/icassp.2014.6854658');
+  assert.equal(radio.checked, true);
+  assert.match(page.$('.publication-candidates').textContent, /ICASSP 2014/);
+  const apply = [...page.target.querySelectorAll<HTMLButtonElement>('.publication-candidate-actions button')]
+    .find((button) => button.textContent?.includes('使用所选记录'))!;
+  click(apply);
+  await until(() => page.$('.publication-candidates') === null);
+  assert.deepEqual(calls.map((call) => call.path), [
+    '/api/papers/L662/publication', '/api/papers/L662/publication/doi',
+  ]);
+  assert.deepEqual(calls[1]?.body, { source: 'crossref', key: '10.1109/icassp.2014.6854658' });
+});
+
+test('只有 OpenAlex 记录时也能补上期刊或会议，并标明来源', async t => {
+  const candidate = {
+    source: 'openalex', key: 'W2399125226', doi: '',
+    title: 'A New Evaluation Methodology for Speech Emotion Recognition',
+    authors: ['Meyer Patrick'], year: '2014', venue: 'ITG Symposium of Speech Communication',
+  };
+  const page = await fixture(t, {
+    papers: [{ literature_id: 'L662', title: 'A New Evaluation Methodology for Speech Emotion Recognition', notes: [] }],
+    publicationApi: ({ path }) => path.endsWith('/doi')
+      ? { doi: '', title: candidate.title, venue: candidate.venue, authors: candidate.authors, year: '2014',
+        volume: '', issue: '', pages: '', citedBy: null, references: null, checkedAt: '2026-12-02T00:00:00Z',
+        source: 'openalex' } as never
+      : { candidates: [candidate] } as never,
+  });
+  click(page.$('[data-paper="L662"]'));
+  await until(() => page.$('.publication-lookup'));
+  click(page.$('.publication-lookup'));
+  await until(() => page.$('.publication-candidates'));
+  assert.match(page.$('.publication-candidates').textContent, /无 DOI/);
+  assert.match(page.$('.publication-candidate-source').textContent ?? '', /OpenAlex/);
+  click([...page.target.querySelectorAll<HTMLButtonElement>('.publication-candidate-actions button')]
+    .find((button) => button.textContent?.includes('使用所选记录'))!);
+  await until(() => page.$('.publication-candidates') === null);
 });
 
 test('已有会议名和引文页码时可离线查看并刷新', async t => {

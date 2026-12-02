@@ -1568,3 +1568,22 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
     border-bottom: 1px solid var(--border, rgba(0, 0, 0, 0.08));
   }
 }
+
+/* 来源记录缺 DOI 时，先按题名列出 Crossref 候选，由用户选中后写入。 */
+.publication-candidates {
+  padding: 10px 20px 12px; border-bottom: 1px solid var(--line); background: var(--field);
+  font-size: 12px;
+}
+.publication-candidate {
+  display: flex; gap: 8px; align-items: flex-start; padding: 6px 4px;
+  line-height: 1.6; cursor: pointer; border-radius: 5px;
+}
+.publication-candidate:hover { background: var(--hover); }
+.publication-candidate input { margin-top: 3px; flex: none; }
+.publication-candidate span { min-width: 0; overflow-wrap: anywhere; }
+.publication-candidate strong { color: var(--ink); font-weight: 600; }
+.publication-candidate-actions { display: flex; gap: 8px; margin-top: 8px; }
+.publication-candidate-source {
+  display: inline-block; margin-top: 2px; padding: 0 5px; border-radius: 3px;
+  background: var(--tint); color: var(--accent); font-size: 11px;
+}

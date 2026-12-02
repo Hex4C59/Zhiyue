@@ -10,6 +10,8 @@ export interface Publication {
   citedBy: number | null;
   references: number | null;
   checkedAt: string;
+  /** 来源：Crossref 按 DOI，或 OpenAlex 按题名。 */
+  source?: 'crossref' | 'openalex';
 }
 
 export function paperDoi(value: unknown): string {

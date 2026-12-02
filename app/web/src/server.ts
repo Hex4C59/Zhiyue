@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { redact } from './lib/store.js';
 import { DiagnosticLog } from './lib/diagnostics.js';
 import { libraryDb } from './lib/libraryDb.js';
-import { lookupPublication } from './lib/publication.js';
+import { lookupPublication, publicationFor, searchPublication } from './lib/publication.js';
 import { backfillAbstracts } from './lib/abstractBackfill.js';
 import { Library } from './lib/library.js';
 import { JobManager } from './lib/jobs.js';
@@ -371,9 +371,42 @@ async function handleLibraryAndJobRoutes(
     const paper = await library.getPaper(publication[1]!);
     if (!paper) throw error('文献不存在。', 404);
     if (!paper.source_record) throw error('请先补上这篇文献的主来源记录，再刷新出版信息。', 409);
-    const snapshot = await lookupPublication(paper.doi);
+    const body = await readJson(req);
+    // 来源记录缺 DOI 时先按题名查候选，用户选中后再用 DOI 写入。
+    if (!paper.doi) {
+      const candidates = await searchPublication({ title: paper.title, authors: paper.authors, year: paper.year });
+      json(res, { candidates });
+      return true;
+    }
+    const chosen = typeof body?.doi === 'string' ? body.doi : '';
+    if (chosen && chosen !== paper.doi) throw error('提交的 DOI 与这篇文献不符，请刷新列表。', 409);
+    // 来源记录没有 DOI 时，用户选中的是候选（Crossref 或 OpenAlex），按它重新取快照。
+    const candidate = body?.candidate;
+    const snapshot = candidate && typeof candidate === 'object'
+      ? await publicationFor(candidate as { source: unknown; key: unknown })
+      : await lookupPublication(paper.doi);
     const saved = await libraryDb(root, 'publication.save', {
       id: paper.id, source: paper.source_record, publication: snapshot,
+    });
+    await library.refresh();
+    json(res, saved);
+    return true;
+  }
+  const adopt = /^\/api\/papers\/(L\d+)\/publication\/doi$/.exec(route);
+  if (method === 'POST' && adopt) {
+    const paper = await library.getPaper(adopt[1]!);
+    if (!paper) throw error('文献不存在。', 404);
+    if (!paper.source_record) throw error('请先补上这篇文献的主来源记录。', 409);
+    if (paper.doi) throw error('这篇文献已有 DOI，无需再次选择。', 409);
+    const body = await readJson(req);
+    const candidates = await searchPublication({ title: paper.title, authors: paper.authors, year: paper.year });
+    // 只接受本次实际返回的候选，避免前端拼接任意 DOI 或记录编号。
+    const picked = candidates.find((item) => item.source === body?.source && item.key === body?.key);
+    if (!picked) throw error('所选记录不在本次候选列表中，请重新查询。', 409);
+    const snapshot = await publicationFor(picked);
+    const saved = await libraryDb(root, 'publication.save', {
+      id: paper.id, source: paper.source_record, publication: snapshot,
+      adoptDoi: picked.doi || undefined, adoptVenue: picked.venue || undefined,
     });
     await library.refresh();
     json(res, saved);
@@ -539,6 +572,37 @@ export async function createApp({
       };
     },
     readPaperTranslation: (paperId, offset, limit) => translations.readLatestMarkdown(paperId, offset, limit),
+    // 导入工具只认本次上传记录，不接受模型自行拼接的路径。
+    findAttachment: (id) => {
+      try {
+        const file = uploads.findUpload(id);
+        return { id: file.id, name: file.name, mime: file.mime, size: file.size, path: file.path };
+      } catch { return null; }
+    },
+    // 助手与阅读页共用同一套候选查询与写入校验。
+    findPaperDoi: async (paperId) => {
+      const paper = await library.getPaper(paperId);
+      if (!paper) throw error('文献不存在。', 404);
+      if (paper.doi) return { doi: paper.doi, message: '这篇文献已有 DOI。' };
+      return { candidates: await searchPublication({ title: paper.title, authors: paper.authors, year: paper.year }) };
+    },
+    applyPaperDoi: async (paperId, candidate) => {
+      const paper = await library.getPaper(paperId);
+      if (!paper) throw error('文献不存在。', 404);
+      if (!paper.source_record) throw error('请先补上这篇文献的主来源记录。', 409);
+      if (paper.doi) throw error('这篇文献已有 DOI，无需再次选择。', 409);
+      const candidates = await searchPublication({ title: paper.title, authors: paper.authors, year: paper.year });
+      const picked = candidates.find((item) => item.source === candidate.source && item.key === candidate.key);
+      if (!picked) throw error('所选记录不在候选列表中，请重新查询。', 409);
+      const snapshot = await publicationFor(picked);
+      const saved = await libraryDb(root, 'publication.save', {
+        id: paper.id, source: paper.source_record, publication: snapshot,
+        adoptDoi: picked.doi || undefined, adoptVenue: picked.venue || undefined,
+      });
+      await library.refresh();
+      emit({ type: 'library' });
+      return saved;
+    },
     piClient,
   });
   reconcileJob = (job) => chats.reconcileClassifications(false, job);
