@@ -604,8 +604,9 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
 .chat-context { display:flex; align-items:center; flex-wrap:wrap; gap:4px; }
 .comparison-chip { max-width:min(160px,100%); border-radius:5px; padding-left:6px; background:var(--tint); }
 .comparison-chip button { display:grid; place-items:center; width:24px; height:24px; flex:none; }
-.comparison-chip svg,.comparison-add svg { width:13px; height:13px; }
-.comparison-add { display:inline-flex; align-items:center; gap:3px; min-height:26px; color:var(--accent); }
+.comparison-chip svg,.paper-add svg { width:13px; height:13px; }
+.paper-add { display:inline-flex; align-items:center; gap:3px; min-height:26px; color:var(--accent); }
+.paper-add:hover { color:var(--accent-hover); }
 .comparison-dialog { width:min(420px,92vw); margin:auto; }
 .comparison-dialog input { width:100%; margin:12px 0 4px; }
 .comparison-options { height:min(45dvh,360px); overflow:auto; }
@@ -690,7 +691,16 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
 .model-trigger { display:flex; align-items:center; gap:6px; border-radius:3px; padding:5px 7px; min-width:0; max-width:260px; color:var(--muted); font-size:12px; line-height:18px; text-align:left; }
 .model-trigger:hover { background:var(--tint); color:var(--accent-hover); }
 .model-trigger>span:first-child { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.model-trigger svg { width:12px; height:12px; }
+.model-trigger svg,.thinking-picker svg { width:12px; height:12px; flex:none; }
+.thinking-picker {
+  position:relative; display:inline-flex; flex:none; align-items:center; gap:4px; min-height:28px;
+  padding:0 5px; border-radius:3px; color:var(--muted); font-size:12px; white-space:nowrap;
+}
+.thinking-picker select { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+.thinking-picker:hover { background:var(--tint); color:var(--accent-hover); }
+.thinking-picker:has(:focus-visible) { outline:2px solid var(--focus); outline-offset:2px; }
+.thinking-picker:has(:disabled) { color:var(--faint); background:transparent; }
+.thinking-picker select:disabled { cursor:default; }
 .model-menu,.command-menu {
   position:absolute; bottom:calc(100% + 4px); left:8px; right:8px; z-index:40; padding:4px;
   border:1px solid var(--border); border-radius:4px; background:var(--paper);
@@ -924,9 +934,14 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
 .form-note { margin:14px 0 0; font-size:11px; line-height:1.8; }
 .section-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
 .section-heading h3 { font-size:14px; font-weight:600; margin:0; }
-#download-batches .section-heading { margin-top:20px; }
+#download-batches .section-heading { margin-top:20px; flex-wrap:wrap; gap:8px; }
+#download-batches .section-heading .text-button { min-height:28px; }
+.batch-card .job-heading button { flex-shrink:0; }
 .job-card,.batch-card { background:var(--paper); border:1px solid var(--line); padding:16px 17px; border-radius:10px; margin-bottom:12px; }
 .job-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.download-record-tools { display:flex; flex:0 0 auto; align-items:center; gap:8px; }
+.remove-record { min-height:30px; padding-inline:4px; }
+.remove-record:hover,.remove-record:focus-visible { color:var(--danger); }
 .job-heading h4 { font-size:13px; margin:0; font-weight:500; overflow-wrap:anywhere; }
 .status-badge { flex-shrink:0; padding:3px 6px; font-size:11px; border-radius:4px; background:var(--tint); color:var(--muted); }
 .status-badge.running { color:var(--accent); }
@@ -958,6 +973,7 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
 .paper-move-details li span { display:block; }
 .job-log { font:11px/1.8 var(--font-mono); background:var(--tint); border-radius:4px; padding:11px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow:auto; color:var(--muted); }
 .batch-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
+.batch-history-action { margin-inline-start:auto; min-height:30px; padding-inline:5px; }
 
 /* Import PDF */
 .empty-actions { display:flex; justify-content:center; gap:8px; margin-top:14px; }
@@ -1213,6 +1229,8 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
   .chat-context { padding-inline:10px; }
   .messages { padding-inline:12px; }
   .composer { padding-inline:9px; }
+  .composer-tools:has(.thinking-picker) .attachment-picker { width:28px; justify-content:center; }
+  .composer-tools:has(.thinking-picker) .attachment-picker span { display:none; }
   .model-trigger { max-width:160px; }
 }
 
@@ -1245,7 +1263,18 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
   border-bottom: none;
   letter-spacing: -0.01em;
 }
+.translation-document .paper-contributors {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 14px 20px;
+}
+.translation-document .paper-contributor {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .translation-document .paper-header .paper-authors {
+  white-space: normal;
+  overflow: visible;
   font-size: 14.5px;
   font-weight: 500;
   line-height: 1.65;
@@ -1266,8 +1295,47 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
   font-size: 12.5px;
   opacity: 0.85;
 }
+.translation-document .paper-header--proceedings {
+  text-align: start;
+}
+.translation-document .paper-header--proceedings h1 {
+  text-align: start;
+}
+.translation-document .paper-header--proceedings .paper-meta {
+  text-align: start;
+}
+.translation-document .paper-header--proceedings .paper-contributors {
+  text-align: start;
+}
+.translation-document .paper-header--proceedings .paper-authors {
+  text-align: start;
+  max-width: none;
+}
+.translation-document .paper-header .paper-cards .paper-contributor {
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.1));
+  border-radius: 6px;
+  padding: 10px 12px;
+  text-align: center;
+}
+.translation-document .paper-header .paper-banner {
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  line-height: 1.7;
+  margin: 0 0 8px;
+}
+.translation-document .paper-header .paper-media img {
+  max-width: 100%;
+  max-height: 120px;
+  width: auto;
+}
 .md-cite-group {
   white-space: nowrap;
+}
+/* 中文紧接引用时，给引用前留一个零宽换行点，让后续正文能接着排满当前行。 */
+.translation-document .md-cite-group::before {
+  content: "\200B";
+  white-space: normal;
 }
 .md-cite {
   color: var(--accent, #b45309);
@@ -1353,7 +1421,7 @@ pre,code,kbd,samp { font-family:var(--font-mono); }
 }
 .translation-document p {
   margin: 0 0 13px;
-  text-align: justify;
+  text-align: start;
 }
 .translation-document ul,
 .translation-document ol {

@@ -421,6 +421,73 @@ test('翻译完成后自动进入中文精读视图，支持表格、插图、�
   await until(() => page.workspace.state.readerMode === 'pdf' && page.$('.pdf-page-image'));
 });
 
+test('中文精读与左右对照将两组作者、院系及邮箱排在题名下，摘要另起正文', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array([137, 80, 78, 71]), {
+    headers: { 'Content-Type': 'image/png', 'X-PDF-Pages': '1' },
+  }));
+  const groups = [
+    ['H.M. Fayek and M. Lech', 'School of Engineering', 'RMIT University', 'Melbourne, Australia',
+      'fayek@example.org, lech@example.org'],
+    ['L. Cavedon', 'School of Science', 'RMIT University', 'Melbourne, Australia', 'cavedon@example.org'],
+  ];
+  const title = 'Modeling Subjectiveness in Emotion Recognition';
+  const text = [`# ${title}`, ...groups.flat(), '**摘要：** **这是摘要正文。**', '## I. INTRODUCTION'].join('\n\n');
+  const page = await fixture(t, {
+    papers: [{ literature_id: 'L001', title, file: 'papers/test.pdf', notes: [],
+      authors: ['H.M. Fayek', 'M. Lech', 'L. Cavedon'] }],
+    pdfTranslation: { engineAvailable: true, model: 'test/luna', result: { key: 'b'.repeat(64) } },
+    translationApi: (call, next) => call.path.includes('/translation/markdown') ? { text } : next(),
+  });
+  click(page.$('[data-paper="L001"]'));
+  await until(() => page.$('.pdf-translation-download'));
+  for (const mode of ['translation', 'split']) {
+    click(page.$(`button[data-reader-mode="${mode}"]`));
+    const scope = mode === 'split' ? '#reader-split-translation' : '#reader-content';
+    await until(() => page.$(`${scope} > .translation-document > header`));
+    const header = page.$(`${scope} > .translation-document > header`) as HTMLElement;
+    assert.equal(header.querySelector('h1')?.textContent, title);
+    const contributors = [...header.querySelectorAll('.paper-contributor')];
+    assert.deepEqual(contributors.map(group => group.querySelector('.paper-authors')?.textContent),
+      groups.map(group => group[0]));
+    assert.deepEqual(contributors.map(group => [...group.querySelectorAll('.paper-meta')].map(row => row.textContent)),
+      groups.map(group => group.slice(1)));
+    const abstract = header.nextElementSibling;
+    assert.equal(abstract?.outerHTML, '<p><strong>摘要：</strong> <strong>这是摘要正文。</strong></p>');
+    assert.equal(abstract?.nextElementSibling?.textContent, 'I. INTRODUCTION');
+  }
+});
+
+test('中文精读把分段的解码器方法还原成五项列表，保留引用和字面星号', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array([137, 80, 78, 71]), {
+    headers: { 'Content-Type': 'image/png', 'X-PDF-Pages': '1' },
+  }));
+  const methods = ['DED [11]。基线方法。', 'DED (bigram seq)。', 'CRF (seq)。', 'CRF (intra)。', 'ESA CRF。'];
+  const text = [
+    '#### 3.1.2. Comparison of ERC Decoder', '各方法使用相同的 $p_{emo}$。', ...methods.map(s => `\\* ${s}`),
+    '#### 3.1.3. Evaluation Metrics', '\\* 表示一个字面星号。', '```text\n\\* 示例一\n\\* 示例二\n```',
+    '## References', '[11] Yeh et al., 2020.',
+  ].join('\n\n');
+  const result = { key: 'b'.repeat(64), sourceHash: 'c'.repeat(64), sections: 2, images: 0 };
+  const page = await fixture(t, {
+    pdfTranslation: { engineAvailable: true, model: 'test/luna', result },
+    translationApi: (call, next) => call.path.includes('/translation/markdown') ? { text } : next(),
+  });
+  click(page.$('[data-paper="L001"]'));
+  await until(() => page.$('.pdf-translation-download'));
+  click(page.$('[data-reader-mode="translation"]'));
+  await until(() => page.$('.translation-document'));
+  const article = page.$('.translation-document') as HTMLElement;
+  const lists = article.querySelectorAll('ul');
+  assert.equal(lists.length, 1);
+  assert.deepEqual([...lists[0]!.querySelectorAll(':scope > li')].map(li => li.textContent), methods);
+  assert.equal(lists[0]!.nextElementSibling?.tagName, 'H4');
+  assert.ok(lists[0]!.querySelector('a.md-cite[href="#ref-11"]'));
+  assert.ok(article.querySelector('#ref-11'));
+  assert.ok(article.querySelector('.katex'));
+  assert.equal(article.querySelectorAll('h4')[1]?.nextElementSibling?.textContent, '* 表示一个字面星号。');
+  assert.equal(article.querySelector('pre code')?.textContent, '\\* 示例一\n\\* 示例二');
+});
+
 test('已有中文时可重新生成，失败或取消仍可阅读和导出旧译本', async (t) => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(new Uint8Array([137, 80, 78, 71]), {

@@ -564,7 +564,8 @@ export function createReader({
     )
       .then((data) => {
         if (!current()) return;
-        target.innerHTML = `<article class="translation-document markdown">${markdown(data.text, '', resolveAsset)}</article>`;
+        const body = markdown(data.text, { translation: paper, resolveAsset });
+        target.innerHTML = `<article class="translation-document markdown">${body}</article>`;
       })
       .catch((error: Error) => {
         if (current()) {
@@ -651,7 +652,7 @@ export function createReader({
           edit.disabled = !data.revision;
           edit.onclick = () => editNote(notePath, data.text, data.revision);
           $('#reader-content').innerHTML =
-            `<article class="note-document markdown">${markdown(data.text, state.notePath)}</article>`;
+            `<article class="note-document markdown">${markdown(data.text, { base: state.notePath })}</article>`;
         })
         .catch((error: Error) => {
           if (epoch === state.noteEpoch) {
