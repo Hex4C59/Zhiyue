@@ -1,6 +1,6 @@
 # Zhiyue 文献工具
 
-从项目根目录运行 [download.ps1](../../scripts/download.ps1)，常用命令见下表。旧库升级和离线恢复见 [SQLite 迁移说明](SQLite迁移.md)，桌面中提交批次和查看结果见 [桌面界面与本地服务](../web/README.md)。
+从项目根目录运行 [download.ps1](../../scripts/download.ps1)，常用命令见下表。旧库升级和离线恢复见 [SQLite 迁移说明](SQLite迁移.md)，桌面中提交批次和查看结果见 [桌面界面与本地服务](../../docs/工作台使用与维护.md)。
 
 ## 快速入口
 
@@ -98,15 +98,18 @@ $env:ELSEVIER_API_KEY = [System.Net.NetworkCredential]::new('', $downloadKey).Pa
 
 ## 维护代码
 
-[run.py](run.py) 负责解析命令和派发操作，[migrate_library.py](migrate_library.py) 提供 SQLite 迁移命令。两个入口都以 `app/downloader` 为 Python 模块根目录。
+命令行入口和迁移入口均以 `app/downloader` 为 Python 模块根目录。
 
-| 功能包 | 职责与主要文件 |
+| 文件或目录 | 职责 |
 | --- | --- |
-| [acquisition/](acquisition/) | `batches.py` 管理清单和批次，`workflow.py` 编排查重、续跑和收集，`validation.py` 核验 PDF。`transport.py` 处理请求，具体渠道放在 `providers/`。 |
-| [library/](library/) | `catalog.py` 建立全库索引，`metadata.py` 处理 arXiv 身份和 Crossref 出版信息。`archiving.py` 分配编号并归档，`categories.py` 和 `moves.py` 管理分类及文献移动，`skills.py` 管理库内技能，`sharing.py` 生成分享包。 |
-| [storage/](storage/) | `database.py` 管理 SQLite 连接、表结构及事务，`records.py` 读写业务记录，`locking.py` 提供库写锁，`migration.py` 执行离线迁移。 |
-
-跨包共用的路径校验、原子写入、文件锁和字段归一化位于 [common.py](common.py)。
+| [run.py](run.py) | 解析命令并派发操作。 |
+| [migrate_library.py](migrate_library.py) | 提供 SQLite 迁移命令。 |
+| [common.py](common.py) | 提供跨包共用的路径校验、原子写入、文件锁和字段归一化。 |
+| [acquisition/](acquisition/README.md) | 管理获取批次、下载渠道与 PDF 核验。 |
+| [library/](library/README.md) | 维护书目、归档、分类和分享包。 |
+| [storage/](storage/README.md) | 维护 SQLite 存储、库写锁和离线迁移。 |
+| [templates/](templates/) | 提供批次清单的 CSV 模板。 |
+| [tests/](tests/README.md) | 验证下载、归档与维护操作。 |
 
 ```powershell
 npm run test:downloads

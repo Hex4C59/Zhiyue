@@ -158,7 +158,7 @@ def backup(root, dest):
         if describe(target, item['kind'])['hash'] != item['hash']:
             raise ValueError(f'备份期间来源变化 {relative}')
     manifest_path = dest / 'manifest.json'
-    program = DOWNLOADER_DIR.parent / 'web/package.json'
+    program = DOWNLOADER_DIR.parent / 'workbench/package.json'
     version = json.loads(program.read_text('utf-8'))['version'] if program.is_file() else '见配套运行时备份'
     atomic_text(manifest_path, json.dumps({'version': database.VERSION, 'programVersion': version,
                                           'root': str(root), 'sources': manifest, **evidence(root, manifest)},

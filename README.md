@@ -103,20 +103,16 @@ npm run desktop:build   # 生成 NSIS 安装包
 
 ## 项目结构
 
-```text
-Zhiyue/
-├─ app/                   应用源码与运行时模板
-│  ├─ web/                桌面界面、Node 本地服务与构建产物
-│  ├─ downloader/         Python 文献工具：下载、核验、归档、索引
-│  ├─ desktop/            Tauri 2 桌面外壳（Rust）与安装测试
-│  └─ templates/          新文献库的初始 README 与协作规则
-├─ scripts/               启动、下载、打包与维护入口
-├─ library/               本地文献工作区（Git 忽略，首次启动自动创建）
-├─ start-desktop.cmd      桌面版启动入口（本机构建后）
-└─ package.json           统一 npm 命令
-```
+| 文件或目录 | 职责 |
+| --- | --- |
+| [app/](app/README.md) | 保存应用源码与运行时模板。 |
+| [docs/](docs/) | 存放工作台使用与维护文档。 |
+| [scripts/](scripts/) | 提供启动、下载、打包与维护脚本。 |
+| `library/` | 保存本地文献库，首次启动时自动创建。 |
+| [start-desktop.cmd](start-desktop.cmd) | 启动本机构建的桌面应用。 |
+| [package.json](package.json) | 定义统一的 npm 命令和项目依赖。 |
 
-文献库内 `papers/`（原文）、`notes/`（笔记）、`synthesis/`（综合分析）、`outputs/`（成果）对用户可见；索引、批次、聊天与缓存统一在隐藏的 `.zhiyue/` 下。个人文献、聊天与本机工具不进入 Git。
+文献库中的可见目录和内部数据位置见[文献库首页模板](app/templates/library-README.md)。个人文献、聊天与本机工具不进入 Git。
 
 ## 开发
 
@@ -132,7 +128,7 @@ npm run doctor          # 本机依赖体检
 
 服务端、测试、维护脚本与前端均为 strict TypeScript：`npm run build:node` 用 `tsc` 输出到 `build/`（不入库），前端由 Vite 直接编译 `frontend/main.ts` 与 Vue 单文件组件到 `dist/app.js`，并顺带生成 Vue 的许可证副本（`dist/` 整体不入库）。测试与桌面版都运行编译后的 JS，源码目录不再直接启动；缺前端产物时服务会提示先运行 `npm run build`。
 
-前端使用 Vue 3 Composition API + Vite，不引入路由或全局状态库；`app/web/dist/` 是构建产物，不入库，检出源码后需先构建。开发约定、模块职责与桌面打包细节见 [app/README.md](app/README.md)，界面使用与测试说明见 [app/web/README.md](app/web/README.md)。
+前端使用 Vue 3 Composition API + Vite，不引入路由或全局状态库；`app/workbench/dist/` 是构建产物，不入库，检出源码后需先构建。开发约定、模块职责与桌面打包细节见 [app/README.md](app/README.md)，界面使用与测试说明见 [工作台使用与维护](docs/工作台使用与维护.md)。
 
 ## 隐私与数据
 
@@ -146,7 +142,7 @@ npm run doctor          # 本机依赖体检
 | 文档 | 内容 |
 | --- | --- |
 | [app/README.md](app/README.md) | 程序结构、统一命令、桌面打包与签名 |
-| [app/web/README.md](app/web/README.md) | 桌面界面、阅读与助手使用、测试说明 |
+| [工作台使用与维护](docs/工作台使用与维护.md) | 桌面界面、阅读与助手使用、测试说明 |
 | [app/downloader/README.md](app/downloader/README.md) | 命令行工具、下载渠道与凭据配置 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 系统结构、关键流程与架构决策 |
 | [CHANGELOG.md](CHANGELOG.md) | 未发布及已记录的项目变更 |

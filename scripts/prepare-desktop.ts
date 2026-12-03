@@ -25,8 +25,8 @@ function repoRoot(): string {
 const ROOT = repoRoot();
 const APP = path.join(ROOT, 'app');
 const OUT = path.join(APP, 'desktop/src-tauri/resources/runtime');
-const SERVER_BUILD = path.join(ROOT, 'build/app/web/src');
-const SHARED_BUILD = path.join(ROOT, 'build/app/web/shared');
+const SERVER_BUILD = path.join(ROOT, 'build/app/workbench/src');
+const SHARED_BUILD = path.join(ROOT, 'build/app/workbench/shared');
 const EXCLUDED = new Set(['.venv', 'tests', '__pycache__', '.pytest_cache']);
 const PYTHON_VERSION = '3.13.11';
 const PYTHON_URL = `https://www.python.org/ftp/python/${PYTHON_VERSION}/python-${PYTHON_VERSION}-embed-amd64.zip`;
@@ -161,19 +161,19 @@ await preparePython();
 if (!existsSync(path.join(SERVER_BUILD, 'server.js')) || !existsSync(path.join(SHARED_BUILD, 'pdfScales.js'))) {
   throw new Error('缺少服务端或共享模块构建产物，请先运行 npm run build:node。');
 }
-await cp(SERVER_BUILD, path.join(OUT, 'app/web/src'), { recursive: true });
-await cp(SHARED_BUILD, path.join(OUT, 'app/web/shared'), { recursive: true });
-// Python 辅助脚本集中在 app/web/python，随编译产物整目录放入运行时。
-const webPythonDir = path.join(APP, 'web/python');
-await cp(webPythonDir, path.join(OUT, 'app/web/python'), {
+await cp(SERVER_BUILD, path.join(OUT, 'app/workbench/src'), { recursive: true });
+await cp(SHARED_BUILD, path.join(OUT, 'app/workbench/shared'), { recursive: true });
+// Python 辅助脚本集中在 app/workbench/python，随编译产物整目录放入运行时。
+const workbenchPythonDir = path.join(APP, 'workbench/python');
+await cp(workbenchPythonDir, path.join(OUT, 'app/workbench/python'), {
   recursive: true,
-  filter: filter(webPythonDir),
+  filter: filter(workbenchPythonDir),
 });
 for (const entry of ['dist', 'public']) {
-  const source = path.join(APP, 'web', entry);
-  await cp(source, path.join(OUT, 'app/web', entry), { recursive: true });
+  const source = path.join(APP, 'workbench', entry);
+  await cp(source, path.join(OUT, 'app/workbench', entry), { recursive: true });
 }
-await cp(path.join(APP, 'web/package.json'), path.join(OUT, 'app/web/package.json'));
+await cp(path.join(APP, 'workbench/package.json'), path.join(OUT, 'app/workbench/package.json'));
 await cp(path.join(APP, 'downloader'), path.join(OUT, 'app/downloader'), {
   recursive: true,
   filter: filter(path.join(APP, 'downloader')),
@@ -213,22 +213,22 @@ const requiredFiles = [
   'python/Lib/site-packages/pypdf/__init__.py',
   'python/Lib/site-packages/pdfplumber/__init__.py',
   'python/Lib/site-packages/pypdfium2/__init__.py',
-  'app/web/src/server.js',
-  'app/web/shared/pdfScales.js',
-  'app/web/python/extract.py',
-  'app/web/python/render.py',
-  'app/web/python/parse_pdf_mineru.py',
-  'app/web/src/lib/piTerminalPrefill.js',
-  'app/web/dist/app.js',
-  'app/web/public/index.html',
+  'app/workbench/src/server.js',
+  'app/workbench/shared/pdfScales.js',
+  'app/workbench/python/extract.py',
+  'app/workbench/python/render.py',
+  'app/workbench/python/parse_pdf_mineru.py',
+  'app/workbench/src/lib/piTerminalPrefill.js',
+  'app/workbench/dist/app.js',
+  'app/workbench/public/index.html',
   'app/downloader/run.py',
   'app/downloader/acquisition/workflow.py',
   'app/downloader/library/catalog.py',
   'app/downloader/storage/database.py',
   'app/downloader/storage/records.py',
   'app/downloader/migrate_library.py',
-  'app/web/python/library_store.py',
-  'app/web/python/translation_history.py',
+  'app/workbench/python/library_store.py',
+  'app/workbench/python/translation_history.py',
   'app/templates/library-README.md',
   'app/templates/library-AGENTS.md',
   'app/templates/skills/paper-experiments/SKILL.md',

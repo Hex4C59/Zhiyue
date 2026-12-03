@@ -11,7 +11,7 @@ import {
   type PdfTranslationBatch, type PdfTranslationBatchRequest, type PdfTranslationSnapshot,
 } from '../../shared/pdfTranslation.js';
 
-// 编译后的测试位于 build/app/web/test；从自身位置向上找到项目清单，源码与产物指向同一份 dist。
+// 编译后的测试位于 build/app/workbench/test；从自身位置向上找到项目清单，源码与产物指向同一份 dist。
 function repoRoot(): string {
   let directory = path.dirname(fileURLToPath(import.meta.url));
   for (;;) {
@@ -173,7 +173,7 @@ globalThis.Image = function () {
   return image;
 } as unknown as typeof Image;
 // Vue 的 DOM 运行时在导入时读取 document，因此先建立测试文档，再加载真实构建产物。
-const distUrl = pathToFileURL(path.join(repoRoot(), 'app/web/dist/app.js')).href;
+const distUrl = pathToFileURL(path.join(repoRoot(), 'app/workbench/dist/app.js')).href;
 const { mountWorkspace } = await import(distUrl) as {
   mountWorkspace: (target: Element, options?: Json) => MountedWorkspace;
 };

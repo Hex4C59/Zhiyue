@@ -35,7 +35,7 @@ const installerDir = path.join(releaseDir, 'bundle/nsis');
 const fixtureScript = path.join(repoRootPath, 'app/desktop/test/fixtures/make_pdf.py');
 const downloaderScript = path.join(runtimeDir, 'app/downloader/run.py');
 // 随包分发的是 tsc 产物，安装布局里只有 server.js。
-const serverEntry = 'app/web/src/server.js';
+const serverEntry = 'app/workbench/src/server.js';
 
 const title = 'A synthetic end to end import test paper';
 const doi = '10.5555/zhiyue.e2e';
@@ -359,7 +359,7 @@ test('安装布局首次启动自动创建文献库，并能离线导入一篇�
   assert.equal(sidecar['文献编号'], 'L001');
   assert.equal(sidecar['DOI'], doi);
   assert.match(await fsp.readFile(readme, 'utf8'), /\|\s*L001\s*\|/, 'README 应新增 L001 索引行');
-  const catalogQuery = spawnSync(python, [path.join(runtimeDir, 'app/web/python/library_store.py'), library, 'catalog.read'], {
+  const catalogQuery = spawnSync(python, [path.join(runtimeDir, 'app/workbench/python/library_store.py'), library, 'catalog.read'], {
     encoding: 'utf8', input: '{}', env: { ...process.env, PYTHONUTF8: '1' },
   });
   assert.equal(catalogQuery.status, 0, catalogQuery.stderr);

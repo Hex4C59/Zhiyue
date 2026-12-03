@@ -19,11 +19,11 @@
     "noEmitOnError": true
   },
   "include": [
-    "app/web/src/**/*.ts",
-    "app/web/shared/**/*.ts",
-    "app/web/test/**/*.ts",
+    "app/workbench/src/**/*.ts",
+    "app/workbench/shared/**/*.ts",
+    "app/workbench/test/**/*.ts",
     "app/desktop/test/**/*.ts",
-    "app/web/vite.config.ts",
+    "app/workbench/vite.config.ts",
     "scripts/**/*.ts"
   ]
 }

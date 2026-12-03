@@ -28,7 +28,7 @@ class EntryTests(unittest.TestCase):
    result = subprocess.run(command, cwd=folder, capture_output=True, encoding='utf-8')
    self.assertEqual(result.returncode, 0, result.stderr)
    manifest = json.loads((backup / 'manifest.json').read_text('utf-8'))
-   package = json.loads((ENTRY.parents[1] / 'web/package.json').read_text('utf-8'))
+   package = json.loads((ENTRY.parents[1] / 'workbench/package.json').read_text('utf-8'))
    self.assertEqual(manifest['programVersion'], package['version'])
 
  def test_isolated_entry_reports_library_errors_through_cli(self):

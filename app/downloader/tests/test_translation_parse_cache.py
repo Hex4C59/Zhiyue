@@ -8,7 +8,7 @@ from unittest.mock import patch
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'web/python'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'workbench/python'))
 import parse_pdf_mineru as parser
 import translation_parse_cache as cache
 

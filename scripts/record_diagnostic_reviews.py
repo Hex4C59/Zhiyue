@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(REPO / 'app/downloader'), str(REPO / 'app/web/python')]
+sys.path[:0] = [str(REPO / 'app/downloader'), str(REPO / 'app/workbench/python')]
 from acquisition import batches
 from common import load, lock, sha256
 from storage import database

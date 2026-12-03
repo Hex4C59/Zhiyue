@@ -42,13 +42,13 @@ jobs:
         run: |
           $config = Get-Content app/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
           $package = Get-Content package.json -Raw | ConvertFrom-Json
-          $webPackage = Get-Content app/web/package.json -Raw | ConvertFrom-Json
+          $workbenchPackage = Get-Content app/workbench/package.json -Raw | ConvertFrom-Json
           $version = [string]$config.version
           if ([string]$package.version -ne $version) {
             throw "package.json 版本 $($package.version) 与 tauri.conf.json 版本 $version 不一致。"
           }
-          if ([string]$webPackage.version -ne $version) {
-            throw "app/web/package.json 版本 $($webPackage.version) 与 tauri.conf.json 版本 $version 不一致。"
+          if ([string]$workbenchPackage.version -ne $version) {
+            throw "app/workbench/package.json 版本 $($workbenchPackage.version) 与 tauri.conf.json 版本 $version 不一致。"
           }
 
       - name: Install Node dependencies
@@ -60,7 +60,7 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
-      - name: Run web and server tests
+      - name: Run workbench and server tests
         run: npm test
 
       - name: Run downloader tests

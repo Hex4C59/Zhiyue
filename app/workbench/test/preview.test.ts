@@ -30,7 +30,7 @@ const statusOf = (error: unknown): number | undefined => (error as HttpFailure).
 const cacheRejected = (error: unknown): boolean =>
   statusOf(error) === 400 && /缓存/.test((error as HttpFailure).message);
 
-// 编译后的测试位于 build/app/web/test；从自身位置向上找到项目清单，统一指向仓库内 app/。
+// 编译后的测试位于 build/app/workbench/test；从自身位置向上找到项目清单，统一指向仓库内 app/。
 function repoRoot(): string {
   let directory = path.dirname(fileURLToPath(import.meta.url));
   for (;;) {

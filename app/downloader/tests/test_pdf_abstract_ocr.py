@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'web/python'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'workbench/python'))
 import pdf_abstract as pdfa
 ABSTRACT = ('Emotions are viewed as having evolved through their adaptive value in dealing with fundamental '
             'life-tasks. Each emotion has unique features: signal, physiology, and antecedent events. '

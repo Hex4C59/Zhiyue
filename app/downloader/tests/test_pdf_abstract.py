@@ -3,7 +3,7 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'web/python'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'workbench/python'))
 import pdf_abstract as pdfa
 
 BODY = ('We propose a universal speech emotion representation model that is pre-trained on open source '

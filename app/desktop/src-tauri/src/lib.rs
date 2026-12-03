@@ -234,7 +234,7 @@ fn resolve_launch(app: &AppHandle) -> Result<Launch, String> {
         );
         return Ok(Launch {
             node: PathBuf::from(if cfg!(windows) { "node.exe" } else { "node" }),
-            entry: root.join("build/app/web/src/server.js"),
+            entry: root.join("build/app/workbench/src/server.js"),
             cwd: root,
             library: None,
         });
@@ -250,7 +250,7 @@ fn resolve_launch(app: &AppHandle) -> Result<Launch, String> {
         .join("node")
         .join(if cfg!(windows) { "node.exe" } else { "node" });
     let cwd = runtime.join("app");
-    let entry = cwd.join("web/src/server.js");
+    let entry = cwd.join("workbench/src/server.js");
     if !node.is_file() {
         return Err("缺少内置 Node 运行时，请重新安装 Zhiyue。".to_string());
     }

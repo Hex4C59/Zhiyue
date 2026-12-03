@@ -1,10 +1,10 @@
 {
-  "name": "zhiyue-web",
+  "name": "zhiyue-workbench",
   "version": "0.5.3",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "npm --prefix ../.. run build:web",
+    "build": "npm --prefix ../.. run build:workbench",
     "test": "npm --prefix ../.. test"
   },
   "engines": {

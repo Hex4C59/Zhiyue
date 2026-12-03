@@ -3,12 +3,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { deflateSync, crc32 } from 'node:zlib';
-import { seed } from '../app/web/test/helpers/sqliteFixture.js';
-import { createApp } from '../app/web/src/server.js';
-import { PiClient } from '../app/web/src/lib/pi.js';
-import type { App } from '../app/web/src/server.js';
-import type { ChatMessage } from '../app/web/src/lib/chat.js';
-import type { AttachmentInput } from '../app/web/src/lib/chat.js';
+import { seed } from '../app/workbench/test/helpers/sqliteFixture.js';
+import { createApp } from '../app/workbench/src/server.js';
+import { PiClient } from '../app/workbench/src/lib/pi.js';
+import type { App } from '../app/workbench/src/server.js';
+import type { ChatMessage } from '../app/workbench/src/lib/chat.js';
+import type { AttachmentInput } from '../app/workbench/src/lib/chat.js';
 
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'literature-pi-synthetic-'));
 const root = path.join(dir, 'library');

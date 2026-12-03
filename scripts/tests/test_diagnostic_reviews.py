@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT/'app/downloader'), str(ROOT/'app/web/python')]
+sys.path[:0] = [str(ROOT/'app/downloader'), str(ROOT/'app/workbench/python')]
 from storage import database
 import diagnostic_reviews as reviews
 from common import save, sha256

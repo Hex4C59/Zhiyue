@@ -15,7 +15,7 @@ import pypdfium2 as pdfium
 from PIL import Image
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(REPO / 'app/downloader'), str(REPO / 'app/web/python'), str(REPO)]
+sys.path[:0] = [str(REPO / 'app/downloader'), str(REPO / 'app/workbench/python'), str(REPO)]
 from common import lock, now, save, sha256
 from storage import database
 from storage.locking import library_lock

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pypdf import PdfWriter
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'web' / 'python'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'workbench' / 'python'))
 from numeric_tables import restore_numeric_tables
 
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { statusError } from './errors.js';
 
-// 编译产物位于 build/app/web/src/lib 或 runtime/app/web/src/lib；
+// 编译产物位于 build/app/workbench/src/lib 或 runtime/app/workbench/src/lib；
 // 用向上查找定位 app/downloader，源码构建与安装版布局都能找到同一份 Python 工具。
 function findDownloaderScript(): string {
   let directory = path.dirname(fileURLToPath(import.meta.url));
